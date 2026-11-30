@@ -6972,6 +6972,350 @@ console.log('  Step 6: __showDataStatus() tena kuhakikisha');
 
 })();
 // ============ END EMERGENCY FIX ============
+// ============ PATCH: FIX BACKUP STORAGE FULL ============
+(function(){
+'use strict';
+console.log('%c🔧 Fixing backup storage issue...','background:#10b981;color:#fff;padding:4px 10px;');
+
+// 1. Punguza backups kutoka 10 hadi 3 tu
+var PATCH_BACKUP_KEY = 'mex_patch_backup_';
+var PATCH_MAX_BACKUPS = 3; // ✅ Badilisha kutoka 10 hadi 3
+
+// 2. Override __patchBackupNow — fanya backup ya data muhimu tu
+window.__patchBackupNow = function(){
+  if(!currentTenantId){
+    console.warn('[Backup] Hakuna tenant');
+    return null;
+  }
+  
+  var backup = {
+    timestamp: Date.now(),
+    tenantId: currentTenantId,
+    data: {}
+  };
+  
+  // ✅ Hifadhi data muhimu tu (siyo zote)
+  var keys = ['sales','products']; // ✅ Punguza kutoka 7 hadi 2 tu
+  for(var i=0;i<keys.length;i++){
+    var k = keys[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    try{
+      var data = _largeDataCache[fullKey] || [];
+      // ✅ Hifadhi records 500 za mwisho tu (siyo zote)
+      if(data.length > 500){
+        backup.data[k] = data.slice(-500);
+      } else {
+        backup.data[k] = data.slice();
+      }
+    }catch(e){
+      backup.data[k] = [];
+    }
+  }
+  
+  // 3. Safisha backups za zamani kwanza
+  var allBackups = [];
+  try{
+    var stored = localStorage.getItem(PATCH_BACKUP_KEY + currentTenantId);
+    if(stored) allBackups = JSON.parse(stored);
+  }catch(e){
+    allBackups = [];
+  }
+  
+  // ✅ Futa backups zote za zamani kama storage imejaa
+  while(allBackups.length >= PATCH_MAX_BACKUPS){
+    allBackups.pop();
+  }
+  
+  allBackups.unshift(backup);
+  
+  // 4. Jaribu kuhifadhi — kama inashindikana, futa backups zaidi
+  try{
+    localStorage.setItem(PATCH_BACKUP_KEY + currentTenantId, JSON.stringify(allBackups));
+    console.log('%c✅ Backup imehifadhiwa ('+keys.length+' entities)','background:#10b981;color:#fff;padding:2px 8px;');
+    return backup;
+  }catch(e){
+    console.warn('[Backup] Storage imejaa — inajaribu tena na backup chache...');
+    
+    // ✅ Futa backups hadi kubaki 1 tu
+    while(allBackups.length > 1){
+      allBackups.pop();
+    }
+    
+    try{
+      localStorage.setItem(PATCH_BACKUP_KEY + currentTenantId, JSON.stringify(allBackups));
+      console.log('%c✅ Backup imehifadhiwa (1 backup tu)','background:#10b981;color:#fff;padding:2px 8px;');
+      return backup;
+    }catch(e2){
+      console.error('[Backup] Imeshindikana kabisa:', e2);
+      // ✅ Futa backup storage kabisa
+      try{
+        localStorage.removeItem(PATCH_BACKUP_KEY + currentTenantId);
+        console.log('%c🗑️ Backup storage imesafishwa','background:#f59e0b;color:#fff;padding:2px 8px;');
+      }catch(e3){}
+      return null;
+    }
+  }
+};
+
+// 5. Function ya kusafisha backup storage (manual)
+window.__clearBackupStorage = function(){
+  if(!currentTenantId){
+    alert('❌ Login kwanza!');
+    return;
+  }
+  var key = PATCH_BACKUP_KEY + currentTenantId;
+  var before = localStorage.getItem(key);
+  var beforeSize = before ? (before.length / 1024).toFixed(1) : 0;
+  
+  try{
+    localStorage.removeItem(key);
+    console.log('%c✅ Backup storage imesafishwa!','background:#10b981;color:#fff;padding:4px 10px;');
+    console.log('Ukubwa ulioondolewa: ' + beforeSize + ' KB');
+    alert('✅ Backup storage imesafishwa!\nUkubwa ulioondolewa: ' + beforeSize + ' KB');
+  }catch(e){
+    console.error('[Clear] Imeshindikana:', e);
+    alert('❌ Imeshindikana kusafisha storage');
+  }
+};
+
+// 6. Auto-clear kama storage imejaa
+var _origSetLargeData = window.setLargeData;
+window.setLargeData = function(fullKey, val){
+  var result = _origSetLargeData(fullKey, val);
+  
+  // ✅ Angalia kama localStorage imejaa
+  try{
+    var testKey = '__storage_test__';
+    localStorage.setItem(testKey, 'test');
+    localStorage.removeItem(testKey);
+  }catch(e){
+    console.warn('%c⚠️ localStorage imejaa — inasafisha backups...','background:#f59e0b;color:#fff;padding:2px 8px;');
+    try{
+      localStorage.removeItem(PATCH_BACKUP_KEY + currentTenantId);
+    }catch(e2){}
+  }
+  
+  return result;
+};
+
+// 7. Safisha storage mara ya kwanza (kama imejaa)
+setTimeout(function(){
+  if(currentTenantId){
+    try{
+      var key = PATCH_BACKUP_KEY + currentTenantId;
+      var data = localStorage.getItem(key);
+      if(data && data.length > 2 * 1024 * 1024){ // 2MB
+        console.warn('%c⚠️ Backup storage ni kubwa sana — inasafishwa...','background:#f59e0b;color:#fff;padding:2px 8px;');
+        localStorage.removeItem(key);
+      }
+    }catch(e){}
+  }
+}, 1000);
+
+console.log('%c✅ Backup storage fix applied!','background:#10b981;color:#fff;padding:4px 10px;');
+console.log('%c💡 Commands:','background:#3b82f6;color:#fff;padding:4px 10px;');
+console.log('  __clearBackupStorage() — Safisha backup storage');
+})();
+// ============ PATCH END ============
+// ============ FIX: STORAGE FULL + CLOUD BACKUP ============
+(function(){
+'use strict';
+
+var KEYS = (typeof LARGE_DATA_KEYS !== 'undefined' && Array.isArray(LARGE_DATA_KEYS))
+  ? LARGE_DATA_KEYS
+  : ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+
+function toast(msg,type){ try{ showToast(msg,type||'info'); }catch(e){ console.log(msg); } }
+
+function cleanLocalBackups(){
+  var removed = 0;
+  var freed = 0;
+  var killPrefixes = ['mex_patch_backup_','mex_local_backup_','mex_backup_'];
+  try{
+    var keys = [];
+    for(var i=0;i<localStorage.length;i++){
+      var k = localStorage.key(i);
+      if(k && killPrefixes.some(function(p){ return k.indexOf(p)===0; })) keys.push(k);
+    }
+    keys.forEach(function(k){
+      var v = localStorage.getItem(k) || '';
+      freed += v.length;
+      localStorage.removeItem(k);
+      removed++;
+    });
+    console.log('✅ Removed local backups:', removed, 'Freed KB:', Math.round(freed/1024));
+  }catch(e){ console.warn(e); }
+  return {removed:removed, freedKB:Math.round(freed/1024)};
+}
+
+async function uploadEntityToSupabase(tid, entity, arr){
+  if(!supabaseClient) throw new Error('Supabase client haipo');
+  if(!Array.isArray(arr)) arr = [];
+
+  var table = 'mex_' + entity;
+  var rows = [];
+  for(var i=0;i<arr.length;i++){
+    var item = arr[i];
+    if(!item || !item.id) continue;
+    rows.push({
+      id: Number(item.id) || Math.floor(Math.random()*1e15),
+      tenant_id: tid,
+      data: item,
+      updated_at: new Date().toISOString()
+    });
+  }
+
+  // Upload table rows in batches
+  for(var s=0;s<rows.length;s+=400){
+    var batch = rows.slice(s,s+400);
+    var r = await supabaseClient.from(table).upsert(batch,{onConflict:'id'});
+    if(r.error){
+      // Fallback to KV blob if table missing/RLLS/table error
+      var blobKey = 'sb_tenant_' + tid + '_' + entity + '__blob';
+      var fb = await supabaseClient.from(TBL_KV).upsert({
+        key: blobKey,
+        value: arr,
+        updated_at: new Date().toISOString()
+      },{onConflict:'key'});
+      if(fb.error) throw fb.error;
+      return {entity:entity, count:arr.length, mode:'KV blob'};
+    }
+  }
+
+  // Also keep KV blob copy for recovery safety
+  try{
+    var blobKey2 = 'sb_tenant_' + tid + '_' + entity + '__blob';
+    await supabaseClient.from(TBL_KV).upsert({
+      key: blobKey2,
+      value: arr,
+      updated_at: new Date().toISOString()
+    },{onConflict:'key'});
+  }catch(e){}
+
+  return {entity:entity, count:arr.length, mode:'table'};
+}
+
+window.__cloudBackupNow = async function(silent){
+  if(window.__cloudBackupRunning) return;
+  if(!currentTenantId){ if(!silent) toast('Login kwanza','warning'); return; }
+  if(!supabaseClient){ if(!silent) toast('Supabase haijaconnect','error'); return; }
+
+  window.__cloudBackupRunning = true;
+  var tid = currentTenantId;
+  var summary = {};
+  var total = 0;
+
+  try{
+    for(var i=0;i<KEYS.length;i++){
+      var entity = KEYS[i];
+      var fullKey = 'sb_tenant_' + tid + '_' + entity;
+      var arr = [];
+
+      try{
+        arr = (_largeDataCache && Array.isArray(_largeDataCache[fullKey]))
+          ? _largeDataCache[fullKey]
+          : getTenantData(entity,[]);
+      }catch(e){ arr = []; }
+
+      if(!Array.isArray(arr)) arr = [];
+      summary[entity] = arr.length;
+      total += arr.length;
+
+      // Usitume empty array kufuta cloud accidentally
+      if(arr.length > 0){
+        await uploadEntityToSupabase(tid, entity, arr);
+      }
+
+      // IndexedDB safety copy, NOT localStorage
+      try{
+        if(arr.length > 0 && typeof dbSet === 'function'){
+          await dbSet(STORES.json, 'cloud_backup_latest_' + tid + '_' + entity, arr);
+        }
+      }catch(e){}
+    }
+
+    // Store only tiny metadata locally; ignore quota errors
+    try{
+      localStorage.setItem('mex_cloud_backup_meta_' + tid, JSON.stringify({
+        timestamp: Date.now(),
+        counts: summary
+      }));
+    }catch(e){}
+
+    if(!silent) toast('☁️ Backup Supabase imefanikiwa: ' + total + ' records','success');
+    console.log('☁️ Cloud backup done', summary);
+    return {ok:true, counts:summary};
+  }catch(e){
+    console.error('Cloud backup failed:', e);
+    if(!silent) toast('⚠️ Cloud backup failed: ' + (e.message||e),'error');
+    return {ok:false, error:e};
+  }finally{
+    window.__cloudBackupRunning = false;
+  }
+};
+
+// Override old localStorage backup so it stops saying "storage full"
+window.__patchBackupNow = function(){
+  return window.__cloudBackupNow(true);
+};
+
+window.__forceUploadAllToSupabase = function(){
+  return window.__cloudBackupNow(false);
+};
+
+window.__clearBackupStorage = function(){
+  var r = cleanLocalBackups();
+  toast('✅ Storage imesafishwa: ' + r.removed + ' backups, ' + r.freedKB + ' KB','success');
+  return r;
+};
+
+// Replace old backup panel
+window.patchShowBackupPanel = function(){
+  var meta = {};
+  try{ meta = JSON.parse(localStorage.getItem('mex_cloud_backup_meta_' + currentTenantId)||'{}'); }catch(e){}
+  var counts = meta.counts || {};
+  var rows = KEYS.map(function(k){
+    return '<tr><td>'+escapeHtml(k)+'</td><td><strong>'+(counts[k]||0)+'</strong></td></tr>';
+  }).join('');
+
+  var html =
+    '<h3><i class="fas fa-cloud" style="color:var(--accent-1);"></i> Cloud Backup</h3>' +
+    '<div style="background:rgba(16,185,129,.08);border-left:3px solid var(--accent-4);padding:12px 14px;border-radius:10px;margin-bottom:14px;font-size:.85rem;">' +
+    '<strong>Tatizo la storage full limetoka localStorage.</strong> Sasa backup haitunzwi localStorage; inatumwa Supabase na IndexedDB.' +
+    '</div>' +
+    '<div class="table-wrap"><table><thead><tr><th>Data</th><th>Last backup count</th></tr></thead><tbody>'+rows+'</tbody></table></div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">' +
+    '<button class="btn btn-primary" onclick="__forceUploadAllToSupabase();closeModal();"><i class="fas fa-cloud-upload-alt"></i> Backup Supabase Sasa</button>' +
+    '<button class="btn btn-secondary" onclick="__clearBackupStorage()"><i class="fas fa-broom"></i> Safisha Local Backups</button>' +
+    '<button class="btn btn-success" onclick="if(window.__recoverData){__recoverData();}else{showToast(\'Recovery tool haipo\',\'warning\')}"><i class="fas fa-download"></i> Recover</button>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">Close</button></div>';
+
+  var ov=document.getElementById('modalOverlay');
+  var bx=document.getElementById('modalBox');
+  bx.style.maxWidth='620px';
+  bx.innerHTML=html;
+  ov.classList.add('show');
+  document.body.classList.add('modal-open');
+};
+
+// Auto clean once + cloud backup every 5 minutes
+setTimeout(function(){
+  cleanLocalBackups();
+  window.__cloudBackupNow(true);
+},1500);
+
+if(!window.__mexCloudBackupTimer){
+  window.__mexCloudBackupTimer = setInterval(function(){
+    if(currentTenantId && supabaseClient && navigator.onLine !== false){
+      window.__cloudBackupNow(true);
+    }
+  },5*60*1000);
+}
+
+console.log('%c✅ Storage-full fix active: localStorage backups disabled, Supabase backup enabled','background:#10b981;color:#fff;padding:5px 10px;font-weight:bold;');
+})();
+// ============ END FIX ============
 </script>
 </body>
 </html>
