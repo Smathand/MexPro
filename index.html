@@ -8320,6 +8320,676 @@ console.log('  ✅ Data zote zinabaki Supabase kwa miezi 3');
 console.log('  ✅ Owner anaweza permanent delete baada ya siku 90');
 })();
 // ============ PATCH END ============
+// ============ PATCH: PRODUCT EDIT AUDIT LOG ============
+(function(){
+'use strict';
+console.log('%c🔍 Product Edit Audit patch loaded','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// ============================================================
+// 1. STORAGE YA PRODUCT EDIT LOG
+// ============================================================
+var PRODUCT_EDIT_LOG_KEY = 'product_edit_log';
+
+function getProductEditLog(){
+  var a = getTenantData(PRODUCT_EDIT_LOG_KEY, []);
+  return Array.isArray(a) ? a : [];
+}
+function saveProductEditLog(a){ setTenantData(PRODUCT_EDIT_LOG_KEY, a || []); }
+function addProductEditEntry(entry){
+  var log = getProductEditLog();
+  log.push(entry);
+  if(log.length > 5000) log = log.slice(-5000);
+  saveProductEditLog(log);
+}
+
+// ============================================================
+// 2. BADGE YA NAV
+// ============================================================
+function updateProductEditBadge(){
+  try{
+    var badge = document.getElementById('productEditNavBadge');
+    var nav = document.getElementById('navProductEdits');
+    if(!badge) return;
+    if(!isOwnerAccount()){ badge.style.display='none'; if(nav) nav.style.display='none'; return; }
+    var log = getProductEditLog();
+    var cutoff = Date.now() - 24*60*60*1000;
+    var count = 0;
+    for(var i=0;i<log.length;i++){ if(log[i] && log[i].timestamp >= cutoff) count++; }
+    if(count > 0){
+      badge.textContent = count > 99 ? '99+' : count;
+      badge.style.display = 'inline-block';
+    } else badge.style.display = 'none';
+  }catch(e){}
+}
+
+// ============================================================
+// 3. ONGEZA NAV BUTTON (Product Edits)
+// ============================================================
+function injectProductEditNav(){
+  if(document.getElementById('navProductEdits')) return;
+  var inventoryNav = document.getElementById('navInventory');
+  if(!inventoryNav || !inventoryNav.parentNode) return;
+
+  var btn = document.createElement('button');
+  btn.className = 'nav-item';
+  btn.dataset.view = 'productEdits';
+  btn.id = 'navProductEdits';
+  btn.style.display = 'none';
+  btn.innerHTML = '<i class="fas fa-clipboard-list"></i><span>Product Edits</span><span class="badge hot" id="productEditNavBadge" style="display:none;">0</span>';
+  inventoryNav.parentNode.insertBefore(btn, inventoryNav.nextSibling);
+  btn.onclick = function(){ navigate('productEdits'); };
+}
+
+// ============================================================
+// 4. OVERRIDE submitEditProduct — REKODI MABADILIKO
+// ============================================================
+var _origSubmitEditProduct = window.submitEditProduct;
+window.submitEditProduct = function(e, productId){
+  e.preventDefault();
+  if(!canManageInventory()){ showToast('⚠ Edit permission is off','error'); return; }
+
+  // Pata data ya zamani kabla ya kubadilisha
+  var ps = getTenantData('products', []);
+  var oldProduct = null;
+  for(var i=0;i<ps.length;i++){
+    if(Number(ps[i].id) === Number(productId)){
+      oldProduct = JSON.parse(JSON.stringify(ps[i]));
+      break;
+    }
+  }
+  if(!oldProduct){ showToast('Product not found','error'); return; }
+
+  var fd = new FormData(e.target);
+  var n = (fd.get('name')||'').trim();
+  var bc = (fd.get('barcode')||'').trim();
+  var pr = parseFloat(fd.get('price'));
+  var co = parseFloat(fd.get('cost'));
+  var q = parseInt(fd.get('quantity'));
+  var cat = (fd.get('category')||'').trim() || 'General';
+  var cartonSize = parseInt(fd.get('cartonSize')) || 0;
+  var cartonPrice = parseFloat(fd.get('cartonPrice')) || 0;
+  var cartonQty = parseInt(fd.get('cartonQty')) || 0;
+  var exp = (fd.get('expiryDate')||'').trim();
+
+  if(!n || isNaN(pr) || pr<0 || isNaN(co) || co<0 || isNaN(q) || q<0){
+    showToast('Fill all fields','error'); return;
+  }
+
+  // ✅ BARCODE IMMUTABILITY check
+  if(oldProduct.barcode && String(oldProduct.barcode).trim() !== ''){
+    if(bc !== String(oldProduct.barcode).trim()){
+      showToast('⚠️ Barcode haiwezi kubadilishwa baada ya kusajiliwa','error');
+      return;
+    }
+  }
+  if(bc){
+    var tbc = bc.toLowerCase();
+    for(var ck=0;ck<ps.length;ck++){
+      if(Number(ps[ck].id) !== Number(productId) && ps[ck].barcode && String(ps[ck].barcode).toLowerCase() === tbc){
+        showToast('⚠ Barcode used by: '+ps[ck].name,'error'); return;
+      }
+    }
+  }
+
+  // ✅ TENGENEZA LIST YA MABADILIKO
+  var changes = [];
+  if(String(oldProduct.name||'') !== String(n)) changes.push({field:'Name', old: oldProduct.name||'', new: n});
+  if(String(oldProduct.barcode||'') !== String(bc)) changes.push({field:'Barcode', old: oldProduct.barcode||'', new: bc});
+  if(Number(oldProduct.price||0) !== Number(pr)) changes.push({field:'Price', old: fmtMoney(oldProduct.price||0), new: fmtMoney(pr)});
+  if(Number(oldProduct.cost||0) !== Number(co)) changes.push({field:'Cost', old: fmtMoney(oldProduct.cost||0), new: fmtMoney(co)});
+  if(Number(oldProduct.quantity||0) !== Number(q)) changes.push({field:'Quantity', old: oldProduct.quantity||0, new: q});
+  if(String(oldProduct.category||'') !== String(cat)) changes.push({field:'Category', old: oldProduct.category||'', new: cat});
+  if(String(oldProduct.expiryDate||'') !== String(exp)) changes.push({field:'Expiry', old: oldProduct.expiryDate||'—', new: exp||'—'});
+  if(Number(oldProduct.cartonSize||0) !== Number(cartonSize)) changes.push({field:'Carton Size', old: oldProduct.cartonSize||0, new: cartonSize});
+  if(Number(oldProduct.cartonPrice||0) !== Number(cartonPrice)) changes.push({field:'Carton Price', old: fmtMoney(oldProduct.cartonPrice||0), new: fmtMoney(cartonPrice)});
+  if(Number(oldProduct.cartonQty||0) !== Number(cartonQty)) changes.push({field:'Carton Qty', old: oldProduct.cartonQty||0, new: cartonQty});
+
+  // Hifadhi mabadiliko
+  var updated = false;
+  for(var i=0;i<ps.length;i++){
+    if(Number(ps[i].id) === Number(productId)){
+      ps[i].name = n;
+      ps[i].barcode = bc;
+      ps[i].price = pr;
+      ps[i].cost = co;
+      ps[i].quantity = q;
+      ps[i].category = cat;
+      ps[i].expiryDate = exp;
+      ps[i].cartonSize = cartonSize;
+      ps[i].cartonPrice = cartonPrice;
+      ps[i].cartonQty = cartonQty;
+      ps[i].costPerCarton = cartonSize > 0 ? (co * cartonSize) : 0;
+      updated = true;
+      break;
+    }
+  }
+  if(!updated){ showToast('Product not found','error'); return; }
+
+  persistProducts(ps);
+  syncLargeDataToSupabase(tenantKey('products'), ps);
+
+  // ✅ REKODI KWA OWNER — kama kuna mabadiliko
+  if(changes.length > 0){
+    var cu = getCurrentUser();
+    addProductEditEntry({
+      id: uid(),
+      productId: Number(productId),
+      productName: oldProduct.name || n,
+      store: oldProduct.store || '',
+      changes: changes,
+      editedBy: cu ? cu.id : null,
+      editedByName: cu ? (cu.fullName || cu.username || '—') : '—',
+      editedByRole: cu ? cu.role : '—',
+      editedByStore: cu ? cu.store : '—',
+      timestamp: Date.now()
+    });
+    updateProductEditBadge();
+  }
+
+  closeModal();
+  showToast('✅ ' + t('msg_product_updated'),'success');
+  navigate('inventory');
+};
+
+// ============================================================
+// 5. VIEWS: PRODUCT EDITS (Owner tu)
+// ============================================================
+var _peSearch = '';
+var _peRange = '7d';
+var _peWho = 'all';
+var _peSort = 'newest';
+
+function productEditRangeMs(){
+  if(_peRange === '24h') return 24*3600000;
+  if(_peRange === '7d') return 7*86400000;
+  if(_peRange === '30d') return 30*86400000;
+  return 0;
+}
+function productEditFiltered(){
+  var log = getProductEditLog().slice();
+  var span = productEditRangeMs();
+  if(span){ var cut = Date.now() - span; log = log.filter(function(e){ return e && e.timestamp >= cut; }); }
+  if(_peWho !== 'all') log = log.filter(function(e){ return String(e.editedBy) === String(_peWho); });
+  var q = String(_peSearch || '').trim().toLowerCase();
+  if(q){
+    log = log.filter(function(e){
+      return String(e.productName || '').toLowerCase().indexOf(q) !== -1
+        || String(e.editedByName || '').toLowerCase().indexOf(q) !== -1
+        || String(e.store || '').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+  if(_peSort === 'oldest') log.sort(function(a,b){ return a.timestamp - b.timestamp; });
+  else log.sort(function(a,b){ return b.timestamp - a.timestamp; });
+  return log;
+}
+
+function buildProductEditRows(){
+  var log = productEditFiltered();
+  if(!log.length) return '<tr class="empty-row"><td colspan="6">Hakuna mabadiliko ya bidhaa</td></tr>';
+  var rows = '';
+  for(var i=0;i<log.length;i++){
+    var e = log[i];
+    var who = escapeHtml(e.editedByName || '—');
+    var meta = [];
+    if(e.editedByRole) meta.push(getRoleLabel(e.editedByRole));
+    if(e.editedByStore) meta.push(e.editedByStore);
+
+    // Tengeneza orodha ya mabadiliko
+    var changesHtml = '';
+    if(Array.isArray(e.changes)){
+      for(var j=0;j<e.changes.length;j++){
+        var ch = e.changes[j];
+        changesHtml += '<div style="font-size:.72rem;padding:3px 0;border-bottom:1px dashed var(--border-color);">'
+          + '<strong style="color:var(--accent-1);">' + escapeHtml(ch.field) + ':</strong> '
+          + '<span style="text-decoration:line-through;color:var(--accent-danger);">' + escapeHtml(String(ch.old)) + '</span>'
+          + ' → '
+          + '<strong style="color:var(--accent-4);">' + escapeHtml(String(ch.new)) + '</strong>'
+          + '</div>';
+      }
+    }
+
+    rows += '<tr>'
+      + '<td>' + (i+1) + '</td>'
+      + '<td><strong style="font-size:.8rem;">' + fmtDateTime(e.timestamp) + '</strong><div style="font-size:.66rem;color:var(--text-muted);font-weight:600;">' + fmtRelative(e.timestamp) + '</div></td>'
+      + '<td><strong>' + escapeHtml(e.productName || '—') + '</strong>' + (e.store ? '<div style="font-size:.66rem;color:var(--text-muted);font-weight:600;"><i class="fas fa-store"></i> ' + escapeHtml(e.store) + '</div>' : '') + '</td>'
+      + '<td style="min-width:200px;">' + (changesHtml || '<span class="text-muted">—</span>') + '</td>'
+      + '<td><div class="del-who"><span class="del-avatar">' + escapeHtml(initials(e.editedByName)) + '</span><div style="min-width:0;"><strong style="font-size:.8rem;">' + who + '</strong>' + (meta.length ? '<div style="font-size:.66rem;color:var(--text-muted);font-weight:600;">' + escapeHtml(meta.join(' · ')) + '</div>' : '') + '</div></div></td>'
+      + '<td style="font-size:.78rem;">' + (e.changes ? e.changes.length : 0) + ' fields</td>'
+      + '</tr>';
+  }
+  return rows;
+}
+
+function onPeSearch(v){ _peSearch = v; rerenderProductEdits(); }
+function setPeRange(r){ _peRange = r; rerenderProductEdits(); }
+function setPeWho(v){ _peWho = v; rerenderProductEdits(); }
+function setPeSort(v){ _peSort = v; rerenderProductEdits(); }
+function rerenderProductEdits(){
+  var area = document.getElementById('contentArea');
+  if(area && typeof views.productEdits === 'function'){
+    var sp = area.scrollTop;
+    area.innerHTML = views.productEdits();
+    area.scrollTop = sp;
+  }
+}
+
+views.productEdits = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  if(!isOwnerAccount()) return '<div class="card"><div class="card-body"><div class="empty-state"><i class="fas fa-lock"></i><h3>Mmiliki tu</h3><p>Audit ya mabadiliko ya bidhaa ni kwa mmiliki pekee.</p></div></div></div>';
+
+  injectProductEditNav();
+
+  var all = getProductEditLog();
+  var now = Date.now();
+  var c24 = 0, c7 = 0;
+  for(var i=0;i<all.length;i++){
+    var e = all[i]; if(!e) continue;
+    if(e.timestamp >= now - 24*3600000) c24++;
+    if(e.timestamp >= now - 7*86400000) c7++;
+  }
+  var shown = productEditFiltered();
+
+  var people = {};
+  for(var p=0;p<all.length;p++){
+    var en = all[p];
+    if(en && en.editedBy != null) people[String(en.editedBy)] = en.editedByName || ('User ' + en.editedBy);
+  }
+  var whoOpts = '<option value="all">Kila mtu</option>';
+  Object.keys(people).forEach(function(k){ whoOpts += '<option value="' + escapeAttr(k) + '"' + (String(_peWho) === k ? ' selected' : '') + '>' + escapeHtml(people[k]) + '</option>'; });
+
+  var ranges = [{k:'24h',l:'Masaa 24'},{k:'7d',l:'Siku 7'},{k:'30d',l:'Siku 30'},{k:'all',l:'Zote'}];
+  var chips = '<div class="del-chips">';
+  for(var r=0;r<ranges.length;r++) chips += '<button class="del-chip ' + (_peRange === ranges[r].k ? 'active' : '') + '" onclick="setPeRange(\'' + ranges[r].k + '\')">' + ranges[r].l + '</button>';
+  chips += '</div>';
+
+  var hero = '<div class="del-hero" style="background:linear-gradient(135deg,rgba(139,92,246,.1),rgba(59,130,246,.08));border-color:rgba(139,92,246,.2);"><div class="dh-icon" style="background:linear-gradient(135deg,#8b5cf6,#3b82f6);"><i class="fas fa-clipboard-list"></i></div><div class="dh-text"><div class="dh-title">Product Edits — Owner Audit</div><div class="dh-sub">Kila mabadiliko ya bidhaa na wafanyakazi yameandikwa hapa — nani alibadilisha, lini, na mabadiliko gani. Akaunti ya mmiliki pekee ndiyo inaona ukurasa huu.</div></div><button class="btn btn-danger btn-icon" onclick="clearProductEditLog()"><i class="fas fa-trash"></i> Futa log</button></div>';
+
+  var stats = '<div class="stats-grid">'
+    + '<div class="stat-card"><div class="stat-label">Edits · Masaa 24</div><div class="stat-value primary">' + c24 + '</div></div>'
+    + '<div class="stat-card"><div class="stat-label">Edits · Siku 7</div><div class="stat-value gold">' + c7 + '</div></div>'
+    + '<div class="stat-card"><div class="stat-label">Rekodi zote</div><div class="stat-value primary">' + all.length + '</div></div>'
+    + '<div class="stat-card"><div class="stat-label">Wafanyakazi</div><div class="stat-value primary-light">' + Object.keys(people).length + '</div></div>'
+    + '</div>';
+
+  var filters = '<div class="del-filters">'
+    + '<div class="df" style="flex:2;min-width:200px;"><label>Tafuta</label><input type="text" id="peSearchInput" value="' + escapeAttr(_peSearch) + '" placeholder="Bidhaa, jina la mtumiaji, tawi..." oninput="onPeSearch(this.value)" autocomplete="off"/></div>'
+    + '<div class="df"><label>Aliyebadilisha</label><select onchange="setPeWho(this.value)">' + whoOpts + '</select></div>'
+    + '<div class="df"><label>Panga</label><select onchange="setPeSort(this.value)">'
+    + '<option value="newest"' + (_peSort === 'newest' ? ' selected' : '') + '>Mpya kwanza</option>'
+    + '<option value="oldest"' + (_peSort === 'oldest' ? ' selected' : '') + '>Zamani kwanza</option>'
+    + '</select></div>'
+    + '</div>';
+
+  return '<div class="section-header"><h2><i class="fas fa-clipboard-list" style="color:#8b5cf6;"></i> Product Edits<span class="record-badge"><span id="peShownCount">' + shown.length + '</span> shown</span></h2></div>'
+    + hero + stats + chips + filters
+    + '<div class="card"><div class="card-header"><h3><i class="fas fa-list"></i> Historia ya mabadiliko</h3></div><div class="card-body"><div class="table-wrap"><table><thead><tr><th>#</th><th>Tarehe</th><th>Bidhaa</th><th>Mabadiliko</th><th>Aliyebadilisha</th><th>Fields</th></tr></thead><tbody id="peTableBody">' + buildProductEditRows() + '</tbody></table></div></div></div>';
+};
+
+function clearProductEditLog(){
+  if(!isOwnerAccount()){ showToast('⚠ Mmiliki tu','error'); return; }
+  if(!getProductEditLog().length){ showToast('Log ni tupu','info'); return; }
+  if(!confirm('Futa historia yote ya mabadiliko ya bidhaa?')) return;
+  saveProductEditLog([]);
+  updateProductEditBadge();
+  showToast('🗑 Product edit log imefutwa','warning');
+  rerenderProductEdits();
+}
+
+// ============================================================
+// 6. APPLY PERMISSIONS + INITIALIZE
+// ============================================================
+var _origApplyPermissionUI = window.applyPermissionDrivenUI;
+window.applyPermissionDrivenUI = function(){
+  _origApplyPermissionUI();
+  injectProductEditNav();
+  var nav = document.getElementById('navProductEdits');
+  if(nav) nav.style.display = isOwnerAccount() ? 'flex' : 'none';
+  updateProductEditBadge();
+};
+
+// Ongeza 'productEdits' kwenye reRenderable
+var _origSoftRefresh = window.softRefreshCurrentView;
+window.softRefreshCurrentView = function(force){
+  try{
+    var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+    var currentView = activeNav ? activeNav.dataset.view : 'dashboard';
+    if(currentView === 'productEdits'){
+      var area = document.getElementById('contentArea');
+      if(area && typeof views.productEdits === 'function'){
+        var sp = area.scrollTop;
+        area.innerHTML = views.productEdits();
+        area.scrollTop = sp;
+        setTimeout(hydrateMedia, 20);
+      }
+      return;
+    }
+  }catch(e){}
+  return _origSoftRefresh(force);
+};
+
+// Initialize mara tu
+setTimeout(function(){
+  injectProductEditNav();
+  updateProductEditBadge();
+  var nav = document.getElementById('navProductEdits');
+  if(nav) nav.style.display = isOwnerAccount() ? 'flex' : 'none';
+}, 500);
+
+console.log('%c✅ Product Edit Audit active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c📋 Features:','background:#8b5cf6;color:#fff;padding:4px 10px;');
+console.log('  ✅ Owner anaona mabadiliko yote ya bidhaa');
+console.log('  ✅ Nani, lini, na nini kimebadilika');
+console.log('  ✅ Badge ya edits za siku 24');
+})();
+// ============ PATCH END ============
+// ============ PATCH: FIX DEBT NOT REMOVING AFTER PAYMENT ============
+(function(){
+'use strict';
+console.log('%c🔧 Fix: Debt not removing after payment','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// 1. Override getFilteredDebts — ONDOA deni zilizolipwa kamili (hata kama paid === false)
+var _origGetFilteredDebts = window.getFilteredDebts;
+window.getFilteredDebts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales', []);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0; i<s.length; i++){
+    var x = s[i];
+    var total = Number(x.totalPrice || 0);
+    var paid = Number(x.amountPaid || 0);
+    var balance = total - paid;
+    
+    // ✅ ONDOA kama:
+    // 1. paid === true (limekamilika rasmi)
+    // 2. AU amountPaid >= totalPrice (limekamilika kwa hesabu)
+    // 3. AU balance <= 0.01 (hakuna salio — tolerance ya floating point)
+    if(x.paid === true) continue;
+    if(paid >= total && total > 0) continue;
+    if(balance <= 0.01 && total > 0) continue;
+    
+    // ✅ Bado ni deni
+    if(x.paid === false){
+      out.push(x);
+    }
+  }
+  return out;
+};
+
+// 2. Auto-fix: Kama deni limelipwa kamili, weka paid = true automatic
+function autoFixPaidDebts(){
+  if(!currentTenantId) return;
+  var sales = getTenantData('sales', []);
+  var changed = false;
+  
+  for(var i=0; i<sales.length; i++){
+    var x = sales[i];
+    var total = Number(x.totalPrice || 0);
+    var paid = Number(x.amountPaid || 0);
+    
+    // Kama amountPaid >= total lakini paid === false, rekebisha
+    if(paid >= total && total > 0 && x.paid === false){
+      x.paid = true;
+      x.paidAt = x.paidAt || Date.now();
+      var cu = getCurrentUser();
+      x.paidBy = cu ? cu.id : null;
+      x.paidByName = cu ? (cu.username || '—') : '—';
+      changed = true;
+      console.log('✅ Auto-fixed sale #' + x.id + ': paid = true');
+    }
+  }
+  
+  if(changed){
+    persistSales(sales);
+    syncLargeDataToSupabase(tenantKey('sales'), sales);
+    updateDebtsBadge();
+    console.log('%c✅ Auto-fix complete — deni zilizolipwa zimefichwa','background:#10b981;color:#fff;padding:4px 10px;');
+  }
+}
+
+// 3. Run auto-fix mara tu patch inapoakiwa
+setTimeout(autoFixPaidDebts, 1000);
+
+// 4. Run auto-fix kila baada ya sekunde 30
+setInterval(autoFixPaidDebts, 30000);
+
+// 5. Force refresh ya Debts view mara tu baada ya kulipa
+var _origSubmitPartial = window.submitPartialPayment;
+window.submitPartialPayment = function(e, saleId){
+  var result = _origSubmitPartial(e, saleId);
+  // Force refresh ya list
+  setTimeout(function(){
+    var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+    if(activeNav && activeNav.dataset.view === 'debts'){
+      var area = document.getElementById('contentArea');
+      if(area && typeof views.debts === 'function'){
+        var sp = area.scrollTop;
+        area.innerHTML = views.debts();
+        area.scrollTop = sp;
+      }
+    }
+  }, 100);
+  return result;
+};
+
+// 6. Force refresh baada ya markDebtPaid pia
+var _origMarkDebtPaid = window.markDebtPaid;
+window.markDebtPaid = function(id){
+  var result = _origMarkDebtPaid(id);
+  setTimeout(function(){
+    var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+    if(activeNav && activeNav.dataset.view === 'debts'){
+      var area = document.getElementById('contentArea');
+      if(area && typeof views.debts === 'function'){
+        var sp = area.scrollTop;
+        area.innerHTML = views.debts();
+        area.scrollTop = sp;
+      }
+    }
+  }, 100);
+  return result;
+};
+
+console.log('%c✅ Debt fix active — deni zilizolipwa kamili hazitaonekana tena','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: DEBT → SALES TRANSFER ON PAYMENT ============
+(function(){
+'use strict';
+console.log('%c💰 Debt-to-Sales Transfer patch loaded','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// 1. Override getFilteredDebts — ONDOA deni zilizolipwa (paid === true)
+var _origGetFilteredDebts = window.getFilteredDebts;
+window.getFilteredDebts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales', []);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0; i<s.length; i++){
+    var x = s[i];
+    // ✅ ONDOA kama paid === true (limekamilika)
+    if(x.paid === true) continue;
+    // ✅ ONDOA kama amountPaid >= totalPrice (limekamilika kwa hesabu)
+    var total = Number(x.totalPrice || 0);
+    var paid = Number(x.amountPaid || 0);
+    if(paid >= total && total > 0) continue;
+    // ✅ Bado ni deni
+    out.push(x);
+  }
+  return out;
+};
+
+// 2. Override getFilteredSales — ONYESHA sales zote (ikiwemo deni zilizolipwa)
+var _origGetFilteredSales = window.getFilteredSales;
+window.getFilteredSales = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales', []);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0; i<s.length; i++){
+    var x = s[i];
+    // ✅ ONYESHA kama paid !== false (yaani paid === true au paid haipo)
+    if(x.paid !== false) out.push(x);
+  }
+  return out;
+};
+
+// 3. Override submitPartialPayment — force refresh baada ya kulipa
+var _origSubmitPartial = window.submitPartialPayment;
+window.submitPartialPayment = function(e, saleId){
+  e.preventDefault();
+  var sales = getTenantData('sales', []);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(saleId)){ sale = sales[i]; break; }
+  }
+  if(!sale){ showToast('Sale not found','error'); return; }
+
+  var fd = new FormData(e.target);
+  var amount = Number(fd.get('amount'));
+  var method = String(fd.get('method') || '').trim();
+
+  var total = Number(sale.totalPrice || 0);
+  var paid = Number(sale.amountPaid || 0);
+  var balance = total - paid;
+
+  if(isNaN(amount) || amount <= 0){
+    showToast('⚠️ Andika kiasi sahihi','error');
+    return;
+  }
+  if(amount > balance){
+    showToast('⚠️ Kiasi kizidi salio (' + fmtMoney(balance) + ')','error');
+    return;
+  }
+
+  // Update sale
+  sale.amountPaid = paid + amount;
+  if(!Array.isArray(sale.paymentHistory)) sale.paymentHistory = [];
+  sale.paymentHistory.push({
+    amount: amount,
+    method: method || 'Cash',
+    date: Date.now(),
+    by: getCurrentUser() ? (getCurrentUser().username || '—') : '—'
+  });
+
+  // ✅ Kama amemaliza kulipa, badilisha paid kuwa true
+  var wasFullyPaid = false;
+  if(sale.amountPaid >= total){
+    sale.paid = true;
+    sale.paidAt = Date.now();
+    var cu = getCurrentUser();
+    sale.paidBy = cu ? cu.id : null;
+    sale.paidByName = cu ? cu.username : '—';
+    wasFullyPaid = true;
+  }
+
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  closeModal();
+  updateDebtsBadge();
+
+  if(wasFullyPaid){
+    showToast('✅ Deni limelipwa kamili! Limehamia kwenye Sales','success');
+    // ✅ Force refresh ya Debts view
+    setTimeout(function(){
+      var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+      if(activeNav && activeNav.dataset.view === 'debts'){
+        var area = document.getElementById('contentArea');
+        if(area && typeof views.debts === 'function'){
+          var sp = area.scrollTop;
+          area.innerHTML = views.debts();
+          area.scrollTop = sp;
+        }
+      }
+    }, 100);
+  } else {
+    var newBal = total - sale.amountPaid;
+    showToast('💵 Umelipa ' + fmtMoney(amount) + ' · Salio: ' + fmtMoney(newBal),'success');
+  }
+};
+
+// 4. Override markDebtPaid — force refresh baada ya kulipa kamili
+var _origMarkDebtPaid = window.markDebtPaid;
+window.markDebtPaid = function(id){
+  if(!hasPerm('sales_create')){ showToast('⚠ Permission denied','error'); return; }
+  var sales = getTenantData('sales', []);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(id)){ sale = sales[i]; break; }
+  }
+  if(!sale) return;
+
+  var total = Number(sale.totalPrice || 0);
+  var paid = Number(sale.amountPaid || 0);
+
+  sale.paid = true;
+  sale.amountPaid = total;
+  sale.paidAt = Date.now();
+  var cu = getCurrentUser();
+  sale.paidBy = cu ? cu.id : null;
+  sale.paidByName = cu ? cu.username : '—';
+
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+
+  showToast('✅ Deni limelipwa kamili! Limehamia kwenye Sales','success');
+  updateDebtsBadge();
+
+  // ✅ Force refresh ya Debts view
+  setTimeout(function(){
+    var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+    if(activeNav && activeNav.dataset.view === 'debts'){
+      var area = document.getElementById('contentArea');
+      if(area && typeof views.debts === 'function'){
+        var sp = area.scrollTop;
+        area.innerHTML = views.debts();
+        area.scrollTop = sp;
+      }
+    }
+  }, 100);
+};
+
+// 5. Auto-fix: Kama kuna deni zilizolipwa lakini bado zinaonekana, rekebisha
+function autoFixPaidDebts(){
+  if(!currentTenantId) return;
+  var sales = getTenantData('sales', []);
+  var changed = false;
+
+  for(var i=0; i<sales.length; i++){
+    var x = sales[i];
+    var total = Number(x.totalPrice || 0);
+    var paid = Number(x.amountPaid || 0);
+
+    // Kama amountPaid >= total lakini paid === false, rekebisha
+    if(paid >= total && total > 0 && x.paid === false){
+      x.paid = true;
+      x.paidAt = x.paidAt || Date.now();
+      changed = true;
+      console.log('✅ Auto-fixed sale #' + x.id + ': paid = true');
+    }
+  }
+
+  if(changed){
+    persistSales(sales);
+    syncLargeDataToSupabase(tenantKey('sales'), sales);
+    updateDebtsBadge();
+    console.log('%c✅ Auto-fix complete — deni zilizolipwa zimehamia Sales','background:#10b981;color:#fff;padding:4px 10px;');
+  }
+}
+
+// 6. Run auto-fix mara tu patch inapoakiwa
+setTimeout(autoFixPaidDebts, 1000);
+
+// 7. Run auto-fix kila baada ya sekunde 30
+setInterval(autoFixPaidDebts, 30000);
+
+console.log('%c✅ Debt-to-Sales transfer active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c📋 Deni likilipwa kamili, litaondoka Debts na kuingia Sales automatic','background:#3b82f6;color:#fff;padding:4px 10px;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
