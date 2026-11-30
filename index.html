@@ -5084,6 +5084,877 @@ console.log('KV Blob ' + k + ':', count + ' records');
 }
 };
 console.log('%c🚨 Recovery tools loaded! Type: __recoverData() or __checkSupabase()','background:#ef4444;color:#fff;padding:6px 12px;font-weight:bold;');
+// ============ PATCH START ============
+// MeX PRO — Patch ya Matatizo 3
+// ✅ Data za jana hazitapotea tena (auto-backup)
+// ✅ Debts zinasajiliwa na namba za simu + WhatsApp/Call
+// ✅ Butoni ya "-" ya kupunguza stock moja kwa moja
+console.log('%c🔧 MeX PRO Patch v3 inafanya kazi...','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// ============================================================
+// 1. BACKUP SYSTEM — Kuzuia data kupotea
+// ============================================================
+var PATCH_BACKUP_KEY = 'mex_patch_backup_';
+var PATCH_MAX_BACKUPS = 10;
+
+window.__patchBackupNow = function(){
+  if(!currentTenantId){return null;}
+  var backup = {
+    timestamp: Date.now(),
+    tenantId: currentTenantId,
+    data: {}
+  };
+  var keys = ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+  for(var i=0;i<keys.length;i++){
+    var k = keys[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    try{
+      backup.data[k] = JSON.parse(JSON.stringify(_largeDataCache[fullKey] || []));
+    }catch(e){backup.data[k] = [];}
+  }
+  var allBackups = [];
+  try{
+    var stored = localStorage.getItem(PATCH_BACKUP_KEY + currentTenantId);
+    if(stored) allBackups = JSON.parse(stored);
+  }catch(e){}
+  allBackups.unshift(backup);
+  while(allBackups.length > PATCH_MAX_BACKUPS) allBackups.pop();
+  try{
+    localStorage.setItem(PATCH_BACKUP_KEY + currentTenantId, JSON.stringify(allBackups));
+    console.log('%c✅ Backup imehifadhiwa','background:#10b981;color:#fff;padding:2px 8px;');
+    return backup;
+  }catch(e){
+    showToast('⚠️ Storage imejaa — backup imeshindikana','error');
+    return null;
+  }
+};
+
+window.__patchRestoreBackup = function(index){
+  if(typeof index === 'undefined') index = 0;
+  if(!currentTenantId){alert('Login kwanza!');return;}
+  var allBackups = [];
+  try{
+    var stored = localStorage.getItem(PATCH_BACKUP_KEY + currentTenantId);
+    if(stored) allBackups = JSON.parse(stored);
+  }catch(e){}
+  if(!allBackups.length){alert('Hakuna backup za kurejesha');return;}
+  if(index >= allBackups.length){alert('Backup hiyo haipo');return;}
+  var backup = allBackups[index];
+  if(!confirm('Rejesha backup ya '+new Date(backup.timestamp).toLocaleString()+'?\n\nData ya sasa ITABADILISHWA.')){return;}
+  var keys = Object.keys(backup.data);
+  for(var i=0;i<keys.length;i++){
+    var k = keys[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    _largeDataCache[fullKey] = backup.data[k];
+    try{ dbSet(STORES.json, 'lg_' + fullKey, backup.data[k]).catch(function(){}); }catch(e){}
+  }
+  for(var j=0;j<keys.length;j++){
+    var kk = keys[j];
+    var fk = 'sb_tenant_' + currentTenantId + '_' + kk;
+    syncLargeDataToSupabase(fk, _largeDataCache[fk]);
+  }
+  softRefreshCurrentView(true);
+  updateLowStockBadge();
+  updateDebtsBadge();
+  showToast('✅ Backup imerejeshwa!','success');
+};
+
+window.__patchRestoreLatest = function(){ window.__patchRestoreBackup(0); };
+
+// ============================================================
+// 2. KUZUIA DATA KUPOTEA — Override setLargeData
+// ============================================================
+var _originalSetLargeData = window.setLargeData;
+window.setLargeData = function(fullKey, val){
+  var existing = _largeDataCache[fullKey] || [];
+  var incoming = val || [];
+  // Kama data inapungua zaidi ya 50%, fanya backup kwanza
+  if(existing.length > 0 && incoming.length < existing.length * 0.5){
+    console.warn('%c⚠️ Hatari: Data inapungua sana! ('+existing.length+' → '+incoming.length+')','background:#f59e0b;color:#000;padding:2px 8px;');
+    try{ window.__patchBackupNow(); }catch(e){}
+  }
+  return _originalSetLargeData(fullKey, val);
+};
+
+// ============================================================
+// 3. KUZUIA resetAllAppState KUFUTA CACHE BILA BACKUP
+// ============================================================
+var _originalResetAllAppState = window.resetAllAppState;
+window.resetAllAppState = function(){
+  // Fanya backup kabla ya kufuta
+  if(currentTenantId){
+    try{ window.__patchBackupNow(); }catch(e){}
+  }
+  _originalResetAllAppState();
+};
+
+// ============================================================
+// 4. AUTO-BACKUP KILA DAKIKA 5
+// ============================================================
+var _patchAutoBackupTimer = null;
+function startPatchAutoBackup(){
+  if(_patchAutoBackupTimer) clearInterval(_patchAutoBackupTimer);
+  _patchAutoBackupTimer = setInterval(function(){
+    if(currentTenantId && document.visibilityState === 'visible'){
+      try{ window.__patchBackupNow(); }catch(e){}
+    }
+  }, 5 * 60 * 1000);
+}
+
+var _originalInitApp = window.initApp;
+window.initApp = function(user){
+  var result = _originalInitApp(user);
+  startPatchAutoBackup();
+  setTimeout(function(){
+    try{ window.__patchBackupNow(); }catch(e){}
+  }, 2000);
+  return result;
+};
+
+// ============================================================
+// 5. MODAL YA SALE — ONGEZA FIELD YA NAMBA YA SIMU
+// ============================================================
+var _originalOpenModal = window.openModal;
+window.openModal = function(type, data){
+  _originalOpenModal(type, data);
+  if(type === 'sale'){
+    setTimeout(function(){ patchAddDebtorPhoneField(); }, 100);
+  }
+};
+
+function patchAddDebtorPhoneField(){
+  var paidCheck = document.getElementById('salePaidCheck');
+  if(!paidCheck) return;
+  if(document.getElementById('patchDebtorPhoneGroup')) return;
+  var phoneGroup = document.createElement('div');
+  phoneGroup.className = 'form-group';
+  phoneGroup.id = 'patchDebtorPhoneGroup';
+  phoneGroup.style.cssText = 'background:rgba(245,158,11,.08);border:1px dashed rgba(245,158,11,.4);border-radius:10px;padding:12px;margin:10px 0;';
+  phoneGroup.innerHTML =
+    '<label style="display:flex;align-items:center;gap:6px;color:#f59e0b;font-weight:700;text-transform:none;font-size:.9rem;">' +
+    '<i class="fas fa-phone"></i> Namba ya Simu ya Mteja (kama ni deni) </label>' +
+    '<input type="tel" id="patchDebtorPhone" placeholder="07XXXXXXXX au +2557XXXXXXXX" ' +
+    'style="margin-top:6px;font-size:15px;" />' +
+    '<div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">' +
+    '<i class="fas fa-info-circle"></i> Weka namba ikiwa mteja hatalipa sasa (deni). ' +
+    'Itaonekana kwenye Debts na unaweza kupiga simu/WhatsApp.' +
+    '</div>';
+  var paidGroup = paidCheck.closest('.form-group');
+  if(paidGroup && paidGroup.parentNode){
+    paidGroup.parentNode.insertBefore(phoneGroup, paidGroup);
+  }
+}
+
+// ============================================================
+// 6. SUBMIT SALE — HIFADHI NAMBA YA SIMU
+// ============================================================
+var _originalSubmitSale = window.submitSale;
+window.submitSale = function(e){
+  e.preventDefault();
+  var phoneInput = document.getElementById('patchDebtorPhone');
+  var debtorPhone = phoneInput ? phoneInput.value.trim() : '';
+  var fd = new FormData(e.target);
+  var pid = parseInt(fd.get('productId'));
+  var q = parseInt(fd.get('quantity'));
+  var c = (fd.get('customer')||'').trim();
+  var st = (fd.get('store')||'').trim() || getCatalogStore();
+  var isPaid = fd.get('paid') === 'on';
+  var unit = (fd.get('unit')||'piece');
+  if(!pid || !q || q<1){showToast('Jaza fields zote','error');return;}
+  if(!isPaid && !c){showToast('Jina la mteja linahitajika kwa deni','error');return;}
+  // Validate phone kama ni deni
+  if(!isPaid && debtorPhone){
+    var cleanPhone = debtorPhone.replace(/\s+/g,'');
+    if(!/^(\+?\d{10,13})$/.test(cleanPhone)){
+      showToast('⚠️ Namba ya simu si sahihi (tumia 07XXXXXXXX au +255...)','error');
+      return;
+    }
+  }
+  var ps = getTenantData('products',[]);
+  var p = null;
+  for(var i=0;i<ps.length;i++){if(ps[i].id===pid){p=ps[i];break;}}
+  if(!p){showToast('Product haipatikani','error');return;}
+  var unitPrice = parseFloat(fd.get('unitPrice'))||0;
+  var totalPrice = unitPrice * q;
+  var piecesDeducted = 0, cartonsDeducted = 0, totalCost = 0;
+  if(unit==='carton'){
+    if(!productHasCarton(p)){showToast('Product haina carton','error');return;}
+    var size = Number(p.cartonSize);
+    if(Number(p.cartonQty)<q){
+      var autoRes = autoPackCartonIfNeeded(p,q);
+      if(!autoRes.ok){showToast('Hakuna cartons za kutosha','error');return;}
+      ps = getTenantData('products',[]);
+      for(var j=0;j<ps.length;j++){if(ps[j].id===pid){p=ps[j];break;}}
+    }
+    if(Number(p.cartonQty)<q){showToast('Hakuna cartons','error');return;}
+    p.cartonQty = Number(p.cartonQty) - q;
+    cartonsDeducted = q;
+    piecesDeducted = q * size;
+    totalCost = productCostPerCarton(p) * q;
+  } else {
+    var totalPieces = productTotalPieces(p);
+    if(totalPieces<q){showToast('Stock haitoshi ('+totalPieces+')','error');return;}
+    if(Number(p.quantity)<q){
+      var autoOpen = autoOpenCartonIfNeeded(p,q);
+      if(!autoOpen.ok){showToast('Stock haitoshi','error');return;}
+      ps = getTenantData('products',[]);
+      for(var k=0;k<ps.length;k++){if(ps[k].id===pid){p=ps[k];break;}}
+    }
+    if(Number(p.quantity)<q){showToast('Stock haitoshi','error');return;}
+    p.quantity = Number(p.quantity) - q;
+    piecesDeducted = q;
+    totalCost = productCostPerPiece(p) * q;
+  }
+  var u = getCurrentUser();
+  var sales = getTenantData('sales',[]);
+  var newSale = {
+    id: uid(),
+    productId: pid,
+    quantity: q,
+    totalPrice: totalPrice,
+    totalCost: totalCost,
+    date: Date.now(),
+    customer: c,
+    store: st,
+    createdBy: u.id,
+    createdByName: u.username,
+    unitPrice: unitPrice,
+    unitCost: unit==='carton' ? productCostPerCarton(p) : productCostPerPiece(p),
+    paid: isPaid,
+    unit: unit,
+    piecesDeducted: piecesDeducted,
+    cartonsDeducted: cartonsDeducted
+  };
+  // ✅ HIFADHI NAMBA YA SIMU
+  if(debtorPhone){
+    newSale.debtorPhone = debtorPhone;
+  }
+  sales.push(newSale);
+  persistSales(sales);
+  persistProducts(ps);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  syncLargeDataToSupabase(tenantKey('products'), ps);
+  closeModal();
+  if(isPaid){
+    showToast('✓ Sale imerekodiwa ('+unit+')','success');
+    navigate('sales');
+  } else {
+    showToast('📝 Deni limerekodiwa ('+unit+')','warning');
+    navigate('debts');
+  }
+  updateDebtsBadge();
+};
+
+// ============================================================
+// 7. VIEWS.DEBTS — ONYESHA NAMBA ZA SIMU + CALL/WHATSAPP
+// ============================================================
+views.debts = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  var d = getFilteredDebts().slice().sort(function(a,b){return b.date-a.date;});
+  var total = 0;
+  for(var i=0;i<d.length;i++) total += d[i].totalPrice || 0;
+  var canPay = hasPerm('sales_create');
+  var canDel = canDeleteSales();
+  var rows = '';
+  for(var j=0;j<d.length;j++){
+    var x = d[j];
+    var p = getProduct(x.productId);
+    var sellerName = x.createdByName || '—';
+    if(!x.createdByName && x.createdBy){
+      var uu = getUser(x.createdBy);
+      if(uu) sellerName = uu.username || uu.fullName;
+    }
+    // ✅ NAMBA YA SIMU + BUTTONS
+    var phoneCell = '';
+    if(x.debtorPhone){
+      var cleanPhone = String(x.debtorPhone).replace(/[^\d+]/g,'');
+      var waPhone = cleanPhone.replace(/^\+/,'');
+      phoneCell =
+        '<div style="display:flex;flex-direction:column;gap:4px;">' +
+        '<strong>' + escapeHtml(x.customer || 'Unknown') + '</strong>' +
+        '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">' +
+        '<a href="tel:' + cleanPhone + '" class="btn btn-xs" style="background:#3b82f6!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;" title="Piga simu">' +
+        '<i class="fas fa-phone"></i> ' + escapeHtml(x.debtorPhone) +
+        '</a>' +
+        '<a href="https://wa.me/' + waPhone + '" target="_blank" class="btn btn-xs" style="background:#25D366!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;" title="WhatsApp">' +
+        '<i class="fab fa-whatsapp"></i> WA' +
+        '</a>' +
+        '<button class="btn btn-xs" onclick="patchEditDebtorPhone(\'' + x.id + '\')" style="background:var(--input-bg)!important;color:var(--text-secondary)!important;padding:3px 8px!important;font-size:.68rem!important;border:1px solid var(--border-color)!important;" title="Badilisha namba">' +
+        '<i class="fas fa-edit"></i>' +
+        '</button>' +
+        '</div>' +
+        '</div>';
+    } else {
+      phoneCell =
+        '<div style="display:flex;flex-direction:column;gap:4px;">' +
+        '<strong>' + escapeHtml(x.customer || 'Unknown') + '</strong>' +
+        '<button class="btn btn-xs" onclick="patchEditDebtorPhone(\'' + x.id + '\')" style="background:rgba(245,158,11,.12)!important;color:#f59e0b!important;padding:3px 8px!important;font-size:.68rem!important;border:1px dashed rgba(245,158,11,.4)!important;" title="Ongeza namba">' +
+        '<i class="fas fa-phone"></i> + Namba' +
+        '</button>' +
+        '</div>';
+    }
+    rows +=
+      '<tr>' +
+      '<td>' + (j+1) + '</td>' +
+      '<td>' + phoneCell + '</td>' +
+      '<td>' + (p ? escapeHtml(p.name) : '--') + '</td>' +
+      '<td>' + x.quantity + (x.unit==='carton' ? ' ctn' : '') + '</td>' +
+      '<td><strong style="color:var(--accent-danger);">' + fmtMoney(x.totalPrice) + '</strong></td>' +
+      '<td style="font-size:.8rem;">' + escapeHtml(sellerName) + '</td>' +
+      '<td>' + fmtDate(x.date) + '</td>' +
+      '<td style="display:flex;gap:4px;">' +
+      (canPay ? '<button class="btn btn-success btn-xs" onclick="markDebtPaid(\'' + x.id + '\')"><i class="fas fa-check-circle"></i></button>' : '') +
+      (canDel ? '<button class="btn btn-danger btn-xs" onclick="deleteDebt(\'' + x.id + '\')"><i class="fas fa-trash"></i></button>' : '') +
+      '</td>' +
+      '</tr>';
+  }
+  // Count wenye namba
+  var withPhone = 0;
+  for(var wp=0;wp<d.length;wp++){ if(d[wp].debtorPhone) withPhone++; }
+  return '<div class="section-header"><h2><i class="fas fa-hand-holding-usd" style="color:var(--accent-danger);"></i> ' + t('debts_title') + '<span class="record-badge">' + d.length + '</span></h2>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+    '<button class="btn btn-secondary btn-icon" onclick="patchShowBackupPanel()" style="background:#8b5cf6!important;color:#fff!important;"><i class="fas fa-database"></i> Backups</button>' +
+    '<button class="btn btn-whatsapp btn-icon" onclick="openSendReportModal(\'debts\')"><i class="fab fa-whatsapp"></i> Send Report</button>' +
+    '</div>' +
+    '</div>' +
+    '<div class="stats-grid">' +
+    '<div class="stat-card"><div class="stat-label">' + t('dash_total_debts') + '</div><div class="stat-value red">' + fmtMoney(total) + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Debtors</div><div class="stat-value primary">' + d.length + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Wenye Namba</div><div class="stat-value primary-light">' + withPhone + '</div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-body">' +
+    '<div style="background:rgba(59,130,246,.08);border-left:3px solid #3b82f6;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:.82rem;color:var(--text-secondary);">' +
+    '<i class="fas fa-info-circle" style="color:#3b82f6;"></i> Sasa unaweza kusajili namba za simu za wateja wanaodaiwa. Bonyeza <strong>"+ Namba"</strong> kuongeza, au <strong>"📞"</strong> kupiga simu / WhatsApp moja kwa moja.' +
+    '</div>' +
+    '<div class="table-wrap"><table><thead><tr>' +
+    '<th>#</th>' +
+    '<th>' + t('cust_customer') + ' / Simu</th>' +
+    '<th>' + t('cust_product') + '</th>' +
+    '<th>' + t('cust_qty') + '</th>' +
+    '<th>' + t('cust_amount') + '</th>' +
+    '<th>Sold by</th>' +
+    '<th>' + t('cust_date') + '</th>' +
+    '<th></th>' +
+    '</tr></thead><tbody>' +
+    (rows || '<tr class="empty-row"><td colspan="8">No debts</td></tr>') +
+    '</tbody></table></div></div></div>';
+};
+
+// Edit namba ya simu ya deni
+window.patchEditDebtorPhone = function(saleId){
+  var sales = getTenantData('sales',[]);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(saleId)){sale = sales[i];break;}
+  }
+  if(!sale) return;
+  var current = sale.debtorPhone || '';
+  var newPhone = prompt('Namba ya simu ya mteja "' + (sale.customer || 'Unknown') + '":', current);
+  if(newPhone === null) return;
+  newPhone = newPhone.trim();
+  if(newPhone && !/^[\d\s+\-()]{7,20}$/.test(newPhone)){
+    showToast('⚠️ Namba si sahihi','error');
+    return;
+  }
+  sale.debtorPhone = newPhone;
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  showToast('✅ Namba imesasishwa','success');
+  navigate('debts');
+};
+
+// Backup panel
+window.patchShowBackupPanel = function(){
+  var allBackups = [];
+  try{
+    var stored = localStorage.getItem(PATCH_BACKUP_KEY + currentTenantId);
+    if(stored) allBackups = JSON.parse(stored);
+  }catch(e){}
+  var html = '<h3><i class="fas fa-database" style="color:#8b5cf6;"></i> Backups za Data ('+allBackups.length+')</h3>';
+  if(!allBackups.length){
+    html += '<div class="empty-state" style="padding:30px;"><i class="fas fa-database" style="font-size:2.5rem;"></i><h3>Hakuna backups</h3><p>Backups zinafanywa kila dakika 5 na kila user anapo-login.</p></div>';
+  } else {
+    html += '<div style="max-height:60vh;overflow-y:auto;">';
+    for(var i=0;i<allBackups.length;i++){
+      var b = allBackups[i];
+      var salesCount = (b.data.sales||[]).length;
+      var productsCount = (b.data.products||[]).length;
+      html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid var(--border-color);border-radius:10px;margin-bottom:8px;flex-wrap:wrap;">' +
+        '<div style="flex:1;min-width:200px;">' +
+        '<div style="font-weight:700;">📅 ' + new Date(b.timestamp).toLocaleString() + '</div>' +
+        '<div style="font-size:.78rem;color:var(--text-muted);margin-top:2px;">' +
+        salesCount + ' sales · ' + productsCount + ' products' +
+        '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:6px;">' +
+        (i===0 ? '<button class="btn btn-warn btn-xs" onclick="__patchRestoreLatest();closeModal();">♻️ Rejesha</button>' : '<button class="btn btn-warn btn-xs" onclick="__patchRestoreBackup('+i+');closeModal();">♻️ Rejesha</button>') +
+        '</div>' +
+        '</div>';
+    }
+    html += '</div>';
+  }
+  html += '<div style="background:rgba(16,185,129,.08);border-left:3px solid var(--accent-4);padding:10px 14px;border-radius:8px;margin-top:14px;font-size:.82rem;color:var(--text-secondary);">' +
+    '<i class="fas fa-shield-alt" style="color:var(--accent-4);"></i> <strong>Auto-backup:</strong> Data yako inahifadhiwa kila dakika 5. Kama data zitapotea, unaweza kuzirejesha hapa.' +
+    '</div>';
+  html += '<div class="form-actions" style="margin-top:16px;"><button class="btn btn-secondary" onclick="closeModal()">' + t('btn_close') + '</button><button class="btn btn-primary" onclick="__patchBackupNow();showToast(\'📸 Backup imefanywa\',\'success\');closeModal();"><i class="fas fa-camera"></i> Fanya Backup Sasa</button></div>';
+  var ov = document.getElementById('modalOverlay');
+  var bx = document.getElementById('modalBox');
+  bx.style.padding = '';
+  bx.style.overflow = '';
+  bx.style.borderRadius = '';
+  bx.style.maxWidth = '600px';
+  bx.innerHTML = html;
+  ov.classList.add('show');
+  document.body.classList.add('modal-open');
+};
+
+// ============================================================
+// 8. INVENTORY — ONGEZA BUTONI YA "-" KUPUNGUZA STOCK
+// ============================================================
+var _originalBuildInventoryRows = window.buildInventoryRowsHtml;
+window.buildInventoryRowsHtml = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  var p = getFilteredProducts().slice().sort(function(a,b){return (a.name||'').localeCompare(b.name||'');});
+  var ce = canManageInventory();
+  var cd = canDeleteInventory();
+  if(inventorySearchTerm && inventorySearchTerm.trim()){
+    var q = inventorySearchTerm.trim().toLowerCase();
+    var filtered = [];
+    for(var f=0;f<p.length;f++){
+      var xp = p[f];
+      if(String(xp.name||'').toLowerCase().indexOf(q)!==-1 ||
+         String(xp.barcode||'').toLowerCase().indexOf(q)!==-1 ||
+         String(xp.category||'').toLowerCase().indexOf(q)!==-1 ||
+         String(xp.store||'').toLowerCase().indexOf(q)!==-1){
+        filtered.push(xp);
+      }
+    }
+    p = filtered;
+  }
+  var paged = getPagedItems(p, 'inventory');
+  var rows = '';
+  for(var j=0;j<paged.items.length;j++){
+    var x = paged.items[j];
+    var totalPieces = productTotalPieces(x);
+    var dot = '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+(totalPieces<=0?'var(--accent-danger)':totalPieces<=LOW_STOCK_THRESHOLD?'var(--accent-3)':'var(--accent-4)')+';"></span>';
+    var expInfo = getExpiryInfo(x.expiryDate);
+    var expiryHtml = expInfo.badge ? '<span class="badge badge-danger" style="font-size:.66rem;font-weight:800;">'+expInfo.label+'</span>' : '<span style="color:'+expInfo.color+';font-weight:600;font-size:.78rem;">'+escapeHtml(expInfo.label)+'</span>';
+    var barcodeHtml = x.barcode ? '<div style="font-size:.68rem;color:var(--text-muted);font-family:monospace;margin-top:2px;"><i class="fas fa-barcode"></i> '+escapeHtml(x.barcode)+'</div>' : (ce ? '<div style="font-size:.68rem;color:var(--accent-3);font-weight:700;margin-top:3px;cursor:pointer;" onclick="quickAddBarcode(\''+x.id+'\')"><i class="fas fa-plus-circle"></i> '+t('inv_add_barcode')+'</div>' : '<div style="font-size:.68rem;color:var(--text-muted);margin-top:2px;">—</div>');
+    var stockHtml = '<div class="inv-stock-cell"><div class="isc-main">'+totalPieces+'</div>';
+    if(productHasCarton(x)){
+      stockHtml += '<div class="isc-sub"><i class="fas fa-box"></i> '+Number(x.cartonQty||0)+' ctn × '+Number(x.cartonSize||0)+'</div>';
+      stockHtml += '<div class="isc-sub"><i class="fas fa-cube"></i> '+Number(x.quantity||0)+' pcs</div>';
+    }
+    stockHtml += '</div>';
+    var acts = [];
+    if(ce) acts.push('<button class="btn btn-primary btn-xs" data-inv-edit="1" onclick="openEditProductModal(\''+x.id+'\')" title="Edit"><i class="fas fa-edit"></i></button>');
+    if(ce) acts.push('<button class="btn btn-success btn-xs" data-inv-edit="1" onclick="adjustStock(\''+x.id+'\')" title="Ongeza">+</button>');
+    // ✅ BUTONI MPYA YA KUPUNGUZA STOCK
+    if(ce) acts.push('<button class="btn btn-xs" onclick="patchQuickDecreaseStock(\''+x.id+'\')" title="Punguza stock" style="background:var(--accent-danger)!important;color:#fff!important;">−</button>');
+    if(productHasCarton(x) && ce){
+      acts.push('<button class="btn btn-xs" onclick="var r=openCartonForProduct(\''+x.id+'\',1);if(r.ok){showToast(\'📦 Carton opened\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Open Carton" style="background:var(--carton-ink)!important;color:#fff!important;"><i class="fas fa-box-open"></i></button>');
+      acts.push('<button class="btn btn-xs" onclick="var r=packCartonForProduct(\''+x.id+'\',1);if(r.ok){showToast(\'📦 Carton packed\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Pack Carton" style="background:#6366f1!important;color:#fff!important;"><i class="fas fa-box"></i></button>');
+    }
+    if(cd) acts.push('<button class="btn btn-danger btn-xs" onclick="deleteProduct(\''+x.id+'\')" title="Delete">×</button>');
+    var actionsHtml = acts.length ? acts.join(' ') : '<span class="text-muted text-sm">View</span>';
+    rows += '<tr><td>'+(x.image?'<img class="inv-thumb" src="'+x.image+'" alt="" loading="lazy" decoding="async"/>':'<div class="inv-thumb-empty"><i class="fas fa-box"></i></div>')+'</td><td><strong>'+escapeHtml(x.name)+'</strong>'+barcodeHtml+'</td><td><span class="badge badge-info" style="font-size:.68rem;">'+escapeHtml(x.store||'--')+'</span></td><td>'+escapeHtml(x.category||'General')+'</td><td>'+fmtMoney(x.price)+(productHasCarton(x)?'<div style="font-size:.66rem;color:var(--carton-ink);font-weight:700;margin-top:2px;"><i class="fas fa-box"></i> '+fmtMoney(x.cartonPrice||0)+'/ctn</div>':'')+'</td><td>'+fmtMoney(x.cost)+'</td><td>'+stockHtml+'</td><td>'+expiryHtml+'</td><td>'+dot+'</td><td>'+actionsHtml+'</td></tr>';
+  }
+  return rows || '<tr class="empty-row"><td colspan="10">'+(inventorySearchTerm ? 'No products match "'+escapeHtml(inventorySearchTerm)+'"' : 'No products')+'</td></tr>';
+};
+
+// Function ya kupunguza stock moja kwa moja
+window.patchQuickDecreaseStock = function(id){
+  if(!canAddInventory()){
+    showToast('⚠ Add permission is off','error');
+    return;
+  }
+  var p = getProduct(parseInt(id));
+  if(!p){
+    showToast('Product haipatikani','error');
+    return;
+  }
+  var totalNow = productTotalPieces(p);
+  if(totalNow <= 0){
+    showToast('⚠️ Stock ni 0 — hakuna cha kupunguza','warning');
+    return;
+  }
+  var amount = prompt('Punguza stock ya "' + p.name + '"\n\nStock ya sasa: ' + totalNow + ' pieces\n\nAndika idadi ya kupunguza:', '1');
+  if(amount === null) return;
+  var amt = parseInt(amount);
+  if(isNaN(amt) || amt <= 0){
+    showToast('⚠️ Andika namba sahihi (> 0)','error');
+    return;
+  }
+  if(amt > totalNow){
+    showToast('⚠️ Huwezi kupunguza zaidi ya stock ('+totalNow+')','error');
+    return;
+  }
+  if(!confirm('Hakikisha: Punguza ' + amt + ' pieces kutoka "' + p.name + '"?\n\nStock ya sasa: ' + totalNow + '\nStock baada: ' + (totalNow - amt))){
+    return;
+  }
+  // Tumia submitStockAdjust kwa njia ya modal
+  var ov = document.getElementById('modalOverlay');
+  var bx = document.getElementById('modalBox');
+  bx.style.padding = '';
+  bx.style.overflow = '';
+  bx.style.borderRadius = '';
+  bx.style.maxWidth = '';
+  var cartonInfo = '';
+  if(productHasCarton(p)){
+    cartonInfo = '<div style="background:var(--carton-bg);border:1px dashed var(--carton-border);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:.78rem;color:var(--text-secondary);line-height:1.5;"><i class="fas fa-box" style="color:var(--carton-ink);"></i> <strong>'+Number(p.cartonQty||0)+'</strong> cartons × <strong>'+Number(p.cartonSize||0)+'</strong> pcs = <strong>'+(Number(p.cartonQty||0)*Number(p.cartonSize||0))+'</strong> pcs<br><i class="fas fa-cube" style="color:var(--accent-1);"></i> Loose pieces: <strong>'+Number(p.quantity||0)+'</strong><br><strong>Total: '+totalNow+' pieces</strong></div>';
+  }
+  bx.innerHTML = '<h3><i class="fas fa-minus-circle" style="color:var(--accent-danger);"></i> Punguza Stock: '+escapeHtml(p.name)+'</h3>'+cartonInfo+'<form onsubmit="submitStockAdjust(event,\''+p.id+'\')"><div class="form-group"><label>Punguza (-) pieces</label><input type="number" name="adjust" value="-'+amt+'" required autofocus/></div><p class="text-muted text-sm" style="font-weight:600;">Current total: <strong>'+totalNow+'</strong> pieces</p><div class="form-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">'+t('btn_cancel')+'</button><button type="submit" class="btn btn-danger"><i class="fas fa-minus"></i> Punguza</button></div></form>';
+  ov.classList.add('show');
+  document.body.classList.add('modal-open');
+};
+
+// ============================================================
+// 9. EMERGENCY RECOVERY — Kama data zimepotea
+// ============================================================
+window.__patchEmergencyRecover = async function(){
+  console.log('%c🚑 EMERGENCY RECOVERY...','background:#ef4444;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+  if(!currentTenantId){ alert('❌ Login kwanza!'); return; }
+  // Jaribu kurejesha kutoka IndexedDB
+  var recovered = 0;
+  for(var i=0;i<LARGE_DATA_KEYS.length;i++){
+    var k = LARGE_DATA_KEYS[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    var currentCount = (_largeDataCache[fullKey] || []).length;
+    try{
+      var idbData = await dbGet(STORES.json, 'lg_' + fullKey);
+      if(Array.isArray(idbData) && idbData.length > currentCount){
+        _largeDataCache[fullKey] = idbData;
+        recovered += idbData.length;
+        console.log('✅ ' + k + ': ' + idbData.length + ' records kutoka IndexedDB');
+      }
+    }catch(e){}
+  }
+  // Kama bado hakuna data, jaribu backup
+  if(recovered === 0){
+    var allBackups = [];
+    try{
+      var stored = localStorage.getItem(PATCH_BACKUP_KEY + currentTenantId);
+      if(stored) allBackups = JSON.parse(stored);
+    }catch(e){}
+    if(allBackups.length > 0){
+      if(confirm('Hakuna data kwenye IndexedDB.\n\nRejesha backup ya mwisho ('+new Date(allBackups[0].timestamp).toLocaleString()+')?')){
+        window.__patchRestoreLatest();
+        return;
+      }
+    }
+  }
+  softRefreshCurrentView(true);
+  updateLowStockBadge();
+  updateDebtsBadge();
+  alert('✅ RECOVERY IMEFANIKIWA!\n\nRecords zilizorejeshwa: ' + recovered + '\n\nAngalia data zako sasa.');
+};
+
+// ============================================================
+// 10. ONGEZA BUTTON KWA CONSOLE (kama data zimepotea)
+// ============================================================
+console.log('%c🚨 Recovery tools loaded!','background:#ef4444;color:#fff;padding:6px 12px;font-weight:bold;');
+console.log('%cCommands:','background:#3b82f6;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('  __patchBackupNow()       — Fanya backup sasa');
+console.log('  __patchRestoreLatest()   — Rejesha backup ya mwisho');
+console.log('  __patchEmergencyRecover()— Emergency recovery');
+// ============ PATCH END ============
+// ============ PATCH: PARTIAL DEBT PAYMENT (FIXED) ============
+(function(){
+'use strict';
+console.log('%c💵 Partial Debt Payment patch (FIXED) loaded','background:#10b981;color:#fff;padding:4px 10px;');
+
+// 1. Override getFilteredDebts — ONYESHA TU ambapo paid === false (madeni halisi)
+// Hii inazuia mauzo ya kawaida kuingia kwenye madeni
+var _origGetFilteredDebts = window.getFilteredDebts;
+window.getFilteredDebts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales', []);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0; i<s.length; i++){
+    var x = s[i];
+    // ✅ SHARTI KALI: Onyesha tu kama ni deni (paid === false)
+    if(x.paid === false){
+      out.push(x);
+    }
+  }
+  return out;
+};
+
+// 2. Function MPYA ya kulipa kwa sehemu
+window.partialPayDebt = function(id){
+  if(!hasPerm('sales_create')){showToast('⚠ Permission denied','error');return;}
+  var sales = getTenantData('sales', []);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(id)){sale = sales[i];break;}
+  }
+  if(!sale){showToast('Debt not found','error');return;}
+  
+  var total = Number(sale.totalPrice || 0);
+  var paid = Number(sale.amountPaid || 0);
+  var balance = total - paid;
+  
+  if(balance <= 0){
+    showToast('Deni hili halina salio','warning');
+    return;
+  }
+
+  var ov = document.getElementById('modalOverlay');
+  var bx = document.getElementById('modalBox');
+  bx.style.padding = '';
+  bx.style.overflow = '';
+  bx.style.borderRadius = '';
+  bx.style.maxWidth = '480px';
+
+  bx.innerHTML =
+    '<h3><i class="fas fa-money-bill-wave" style="color:var(--accent-4);"></i> Lipa Sehemu ya Deni</h3>' +
+    '<div style="background:var(--input-bg);border-radius:12px;padding:14px 16px;margin-bottom:14px;">' +
+      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;">' +
+        '<span style="color:var(--text-muted);font-size:.82rem;">Mteja:</span>' +
+        '<strong>' + escapeHtml(sale.customer || 'Unknown') + '</strong>' +
+      '</div>' +
+      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;">' +
+        '<span style="color:var(--text-muted);font-size:.82rem;">Jumla ya deni:</span>' +
+        '<strong>' + fmtMoney(total) + '</strong>' +
+      '</div>' +
+      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;">' +
+        '<span style="color:var(--text-muted);font-size:.82rem;">Amealipa:</span>' +
+        '<strong style="color:var(--accent-4);">' + fmtMoney(paid) + '</strong>' +
+      '</div>' +
+      '<div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px dashed var(--border-color);">' +
+        '<span style="color:var(--accent-danger);font-weight:700;font-size:.82rem;">Salio:</span>' +
+        '<strong style="color:var(--accent-danger);font-size:1.05rem;">' + fmtMoney(balance) + '</strong>' +
+      '</div>' +
+    '</div>' +
+    '<form onsubmit="submitPartialPayment(event,\'' + id + '\')">' +
+      '<div class="form-group">' +
+        '<label>Kiasi cha Kulipa (TSh) *</label>' +
+        '<input type="number" name="amount" min="1" max="' + balance + '" step="any" value="' + balance + '" required autofocus/>' +
+        '<div class="text-muted text-sm" style="margin-top:4px;">Kiwango cha chini: 1 · Kiwango cha juu: ' + fmtMoney(balance) + '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+        '<label>Njia ya Malipo (hiari)</label>' +
+        '<input type="text" name="method" placeholder="Cash, M-Pesa, Tigo Pesa..."/>' +
+      '</div>' +
+      '<div class="form-actions">' +
+        '<button type="button" class="btn btn-secondary" onclick="closeModal()">' + t('btn_cancel') + '</button>' +
+        '<button type="submit" class="btn btn-success"><i class="fas fa-check"></i> Lipa Sasa</button>' +
+      '</div>' +
+    '</form>';
+
+  ov.classList.add('show');
+  document.body.classList.add('modal-open');
+};
+
+// 3. Submit function
+window.submitPartialPayment = function(e, saleId){
+  e.preventDefault();
+  var sales = getTenantData('sales', []);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(saleId)){sale = sales[i];break;}
+  }
+  if(!sale){showToast('Sale not found','error');return;}
+
+  var fd = new FormData(e.target);
+  var amount = Number(fd.get('amount'));
+  var method = String(fd.get('method') || '').trim();
+
+  var total = Number(sale.totalPrice || 0);
+  var paid = Number(sale.amountPaid || 0);
+  var balance = total - paid;
+
+  if(isNaN(amount) || amount <= 0){
+    showToast('⚠️ Andika kiasi sahihi','error');
+    return;
+  }
+  if(amount > balance){
+    showToast('⚠️ Kiasi kizidi salio (' + fmtMoney(balance) + ')','error');
+    return;
+  }
+
+  // Update sale
+  sale.amountPaid = paid + amount;
+  if(!Array.isArray(sale.paymentHistory)) sale.paymentHistory = [];
+  sale.paymentHistory.push({
+    amount: amount,
+    method: method || 'Cash',
+    date: Date.now(),
+    by: getCurrentUser() ? (getCurrentUser().username || '—') : '—'
+  });
+
+  // ✅ Kama amemaliza kulipa, badilisha paid kuwa true
+  // Hii itafanya deni liondoke kwenye list ya debts moja kwa moja
+  if(sale.amountPaid >= total){
+    sale.paid = true;
+    sale.paidAt = Date.now();
+    var cu = getCurrentUser();
+    sale.paidBy = cu ? cu.id : null;
+    sale.paidByName = cu ? cu.username : '—';
+  }
+
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  closeModal();
+  updateDebtsBadge();
+
+  if(sale.paid){
+    showToast('✅ Deni limelipwa kamili! (' + fmtMoney(total) + ')','success');
+  } else {
+    var newBal = total - sale.amountPaid;
+    showToast('💵 Umelipa ' + fmtMoney(amount) + ' · Salio: ' + fmtMoney(newBal),'success');
+  }
+  navigate('debts');
+};
+
+// 4. Override views.debts — ongeza button ya "💵 Lipa" na onyesha salio
+var _origViewsDebts = views.debts;
+views.debts = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  var d = getFilteredDebts().slice().sort(function(a,b){return b.date-a.date;});
+  var total = 0;
+  for(var i=0;i<d.length;i++) total += (Number(d[i].totalPrice||0) - Number(d[i].amountPaid||0));
+  var canPay = hasPerm('sales_create');
+  var canDel = canDeleteSales();
+  var rows = '';
+  for(var j=0;j<d.length;j++){
+    var x = d[j];
+    var p = getProduct(x.productId);
+    var sellerName = x.createdByName || '—';
+    if(!x.createdByName && x.createdBy){
+      var uu = getUser(x.createdBy);
+      if(uu) sellerName = uu.username || uu.fullName;
+    }
+    var xTotal = Number(x.totalPrice || 0);
+    var xPaid = Number(x.amountPaid || 0);
+    var xBalance = xTotal - xPaid;
+    var pct = xTotal > 0 ? Math.min(100, (xPaid/xTotal)*100) : 0;
+    
+    // ✅ Status: Kama paid ni true (baada ya kulipa yote), itakuwa Paid. 
+    // Kama bado, itakuwa Partial au Unpaid.
+    var statusPill = x.paid === true
+      ? '<span class="badge badge-success">Paid</span>'
+      : (xPaid > 0
+          ? '<span class="badge badge-warning">Partial</span>'
+          : '<span class="badge badge-danger">Unpaid</span>');
+
+    // ✅ NAMBA YA SIMU + BUTTONS (kama zipo)
+    var phoneCell = '';
+    if(x.debtorPhone){
+      var cleanPhone = String(x.debtorPhone).replace(/[^\d+]/g,'');
+      var waPhone = cleanPhone.replace(/^\+/,'');
+      phoneCell =
+        '<div style="display:flex;flex-direction:column;gap:4px;">' +
+        '<strong>' + escapeHtml(x.customer || 'Unknown') + '</strong>' +
+        '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">' +
+        '<a href="tel:' + cleanPhone + '" class="btn btn-xs" style="background:#3b82f6!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;" title="Piga simu">' +
+        '<i class="fas fa-phone"></i> ' + escapeHtml(x.debtorPhone) +
+        '</a>' +
+        '<a href="https://wa.me/' + waPhone + '" target="_blank" class="btn btn-xs" style="background:#25D366!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;" title="WhatsApp">' +
+        '<i class="fab fa-whatsapp"></i> WA' +
+        '</a>' +
+        '<button class="btn btn-xs" onclick="patchEditDebtorPhone(\'' + x.id + '\')" style="background:var(--input-bg)!important;color:var(--text-secondary)!important;padding:3px 8px!important;font-size:.68rem!important;border:1px solid var(--border-color)!important;" title="Badilisha namba">' +
+        '<i class="fas fa-edit"></i>' +
+        '</button>' +
+        '</div>' +
+        '</div>';
+    } else {
+      phoneCell =
+        '<div style="display:flex;flex-direction:column;gap:4px;">' +
+        '<strong>' + escapeHtml(x.customer || 'Unknown') + '</strong>' +
+        '<button class="btn btn-xs" onclick="patchEditDebtorPhone(\'' + x.id + '\')" style="background:rgba(245,158,11,.12)!important;color:#f59e0b!important;padding:3px 8px!important;font-size:.68rem!important;border:1px dashed rgba(245,158,11,.4)!important;" title="Ongeza namba">' +
+        '<i class="fas fa-phone"></i> + Namba' +
+        '</button>' +
+        '</div>';
+    }
+
+    rows +=
+      '<tr>' +
+      '<td>' + (j+1) + '</td>' +
+      '<td>' + phoneCell + '</td>' +
+      '<td>' + (p ? escapeHtml(p.name) : '--') + '</td>' +
+      '<td>' + x.quantity + (x.unit==='carton' ? ' ctn' : '') + '</td>' +
+      '<td>' + fmtMoney(xTotal) + '</td>' +
+      '<td>' +
+        '<div style="font-size:.82rem;color:var(--accent-4);font-weight:700;">' + fmtMoney(xPaid) + '</div>' +
+        '<div style="background:var(--input-bg);height:4px;border-radius:2px;overflow:hidden;width:80px;margin-top:3px;">' +
+          '<div style="background:var(--accent-4);height:100%;width:' + pct + '%;transition:width .3s;"></div>' +
+        '</div>' +
+      '</td>' +
+      '<td><strong style="color:var(--accent-danger);">' + fmtMoney(xBalance) + '</strong></td>' +
+      '<td>' + statusPill + '</td>' +
+      '<td style="font-size:.8rem;">' + escapeHtml(sellerName) + '</td>' +
+      '<td>' + fmtDate(x.date) + '</td>' +
+      '<td style="display:flex;gap:4px;flex-wrap:wrap;">' +
+      (canPay ? '<button class="btn btn-success btn-xs" onclick="partialPayDebt(\'' + x.id + '\')" title="Lipa sehemu"><i class="fas fa-money-bill-wave"></i> Lipa</button>' : '') +
+      (canDel ? '<button class="btn btn-danger btn-xs" onclick="deleteDebt(\'' + x.id + '\')" title="Futa"><i class="fas fa-trash"></i></button>' : '') +
+      '</td>' +
+      '</tr>';
+  }
+
+  // Count wenye namba
+  var withPhone = 0;
+  for(var wp=0;wp<d.length;wp++){ if(d[wp].debtorPhone) withPhone++; }
+
+  return '<div class="section-header"><h2><i class="fas fa-hand-holding-usd" style="color:var(--accent-danger);"></i> ' + t('debts_title') + '<span class="record-badge">' + d.length + '</span></h2>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+    '<button class="btn btn-whatsapp btn-icon" onclick="openSendReportModal(\'debts\')"><i class="fab fa-whatsapp"></i> Send Report</button>' +
+    '</div>' +
+    '</div>' +
+    '<div class="stats-grid">' +
+    '<div class="stat-card"><div class="stat-label">' + t('dash_total_debts') + '</div><div class="stat-value red">' + fmtMoney(total) + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Debtors</div><div class="stat-value primary">' + d.length + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Wenye Namba</div><div class="stat-value primary-light">' + withPhone + '</div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-body">' +
+    '<div style="background:rgba(59,130,246,.08);border-left:3px solid #3b82f6;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:.82rem;color:var(--text-secondary);">' +
+    '<i class="fas fa-info-circle" style="color:#3b82f6;"></i> Sasa unaweza <strong>kulipa deni kwa sehemu</strong>. Bonyeza <strong>"💵 Lipa"</strong> kwenye kila deni.' +
+    '</div>' +
+    '<div class="table-wrap"><table><thead><tr>' +
+    '<th>#</th>' +
+    '<th>' + t('cust_customer') + ' / Simu</th>' +
+    '<th>' + t('cust_product') + '</th>' +
+    '<th>' + t('cust_qty') + '</th>' +
+    '<th>Jumla</th>' +
+    '<th>Amej lipa</th>' +
+    '<th>Salio</th>' +
+    '<th>Status</th>' +
+    '<th>Sold by</th>' +
+    '<th>' + t('cust_date') + '</th>' +
+    '<th></th>' +
+    '</tr></thead><tbody>' +
+    (rows || '<tr class="empty-row"><td colspan="11">No debts</td></tr>') +
+    '</tbody></table></div></div></div>';
+};
+
+// 5. Edit namba ya simu ya deni (kama haipo)
+window.patchEditDebtorPhone = function(saleId){
+  var sales = getTenantData('sales',[]);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(saleId)){sale = sales[i];break;}
+  }
+  if(!sale) return;
+  var current = sale.debtorPhone || '';
+  var newPhone = prompt('Namba ya simu ya mteja "' + (sale.customer || 'Unknown') + '":', current);
+  if(newPhone === null) return;
+  newPhone = newPhone.trim();
+  if(newPhone && !/^[\d\s+\-()]{7,20}$/.test(newPhone)){
+    showToast('⚠️ Namba si sahihi','error');
+    return;
+  }
+  sale.debtorPhone = newPhone;
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  showToast('✅ Namba imesasishwa','success');
+  navigate('debts');
+};
+
+console.log('%c✅ Partial payment ready — bonyeza "💵 Lipa" kwenye Debts','background:#10b981;color:#fff;padding:4px 10px;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
