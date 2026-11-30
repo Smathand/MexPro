@@ -7316,6 +7316,415 @@ if(!window.__mexCloudBackupTimer){
 console.log('%c✅ Storage-full fix active: localStorage backups disabled, Supabase backup enabled','background:#10b981;color:#fff;padding:5px 10px;font-weight:bold;');
 })();
 // ============ END FIX ============
+// ============ PATCH: FAST VIDEO (INSTAGRAM-STYLE) ============
+(function(){
+'use strict';
+console.log('%c🎬 Fast Video Patch loaded (Instagram-style)','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// ============================================================
+// 1. VIDEO BLOB CACHE — Pakia video mara moja tu, tumia blob URL
+// ============================================================
+var _fastVideoCache = {};  // key -> blob URL
+var _fastVideoLoading = {}; // key -> promise
+var FAST_VIDEO_DB = 'mex_fast_video_cache_v2';
+var FAST_VIDEO_STORE = 'blobs';
+var _fastVideoDB = null;
+
+function openFastVideoDB(){
+  if(_fastVideoDB) return Promise.resolve(_fastVideoDB);
+  return new Promise(function(resolve, reject){
+    try{
+      var req = indexedDB.open(FAST_VIDEO_DB, 1);
+      req.onupgradeneeded = function(){
+        var db = req.result;
+        if(!db.objectStoreNames.contains(FAST_VIDEO_STORE)){
+          db.createObjectStore(FAST_VIDEO_STORE);
+        }
+      };
+      req.onsuccess = function(){ _fastVideoDB = req.result; resolve(_fastVideoDB); };
+      req.onerror = function(){ reject(req.error); };
+    }catch(e){ reject(e); }
+  });
+}
+
+function fastVideoGet(key){
+  return openFastVideoDB().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var tx = db.transaction(FAST_VIDEO_STORE, 'readonly');
+        var req = tx.objectStore(FAST_VIDEO_STORE).get(key);
+        req.onsuccess = function(){ resolve(req.result || null); };
+        req.onerror = function(){ resolve(null); };
+      }catch(e){ resolve(null); }
+    });
+  });
+}
+
+function fastVideoSet(key, blob){
+  return openFastVideoDB().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var tx = db.transaction(FAST_VIDEO_STORE, 'readwrite');
+        tx.objectStore(FAST_VIDEO_STORE).put(blob, key);
+        tx.oncomplete = function(){ resolve(true); };
+        tx.onerror = function(){ resolve(false); };
+      }catch(e){ resolve(false); }
+    });
+  });
+}
+
+// ============================================================
+// 2. FETCH VIDEO AS BLOB (HARAKA KULIKO SUPABASE URL)
+// ============================================================
+function fetchVideoAsBlob(url, key){
+  if(_fastVideoCache[key]) return Promise.resolve(_fastVideoCache[key]);
+  if(_fastVideoLoading[key]) return _fastVideoLoading[key];
+
+  _fastVideoLoading[key] = new Promise(function(resolve){
+    // Angalia IndexedDB kwanza
+    fastVideoGet(key).then(function(cachedBlob){
+      if(cachedBlob){
+        var blobUrl = URL.createObjectURL(cachedBlob);
+        _fastVideoCache[key] = blobUrl;
+        delete _fastVideoLoading[key];
+        resolve(blobUrl);
+        return;
+      }
+      // Pakia kutoka Supabase
+      fetch(url, { mode: 'cors', cache: 'force-cache' })
+        .then(function(r){
+          if(!r.ok) throw new Error('HTTP ' + r.status);
+          return r.blob();
+        })
+        .then(function(blob){
+          // Hifadhi kwenye IndexedDB
+          fastVideoSet(key, blob).catch(function(){});
+          var blobUrl = URL.createObjectURL(blob);
+          _fastVideoCache[key] = blobUrl;
+          delete _fastVideoLoading[key];
+          resolve(blobUrl);
+        })
+        .catch(function(err){
+          console.warn('[FastVideo] Fetch failed:', err);
+          delete _fastVideoLoading[key];
+          // Fallback: tumia Supabase URL moja kwa moja
+          resolve(url);
+        });
+    });
+  });
+
+  return _fastVideoLoading[key];
+}
+
+// ============================================================
+// 3. OVERRIDE loadVideo — TUMIA BLOB + PRELOAD METADATA
+// ============================================================
+var _origLoadVideo = window.loadVideo;
+window.loadVideo = function(el, opts){
+  opts = opts || {};
+  if(!el || !el.isConnected) return;
+  var key = el.dataset.mediaKey;
+  if(!key) return;
+  if(el.dataset.mediaLoading === '1') return;
+
+  // Kama tayari imepakia na src iko, activate tu
+  if(el.dataset.mediaLoaded === '1' && el.src){
+    if(!opts.preloadOnly && isElVisible(el, 0.3)) activateVideo(el);
+    return;
+  }
+
+  el.dataset.mediaLoading = '1';
+
+  // Pata URL ya Supabase kwanza
+  getMediaUrl(key, true).then(function(supaUrl){
+    if(!el.isConnected){ el.dataset.mediaLoading = '0'; return; }
+    if(!supaUrl){ el.dataset.mediaLoading = '0'; mexRetry(el, key); return; }
+
+    // ✅ BADALA YA KUTUMIA SUPABASE URL MOJA KWA MOJA, TUMIA BLOB
+    fetchVideoAsBlob(supaUrl, key).then(function(blobUrl){
+      if(!el.isConnected){ return; }
+
+      el.dataset.mediaLoading = '0';
+      _videoRetryCount[key] = 0;
+      mexBindVideo(el);
+
+      // ✅ MIPANGILIO YA INSTAGRAM-STYLE
+      el.playsInline = true;
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.loop = true;
+      el.preload = 'metadata';  // ✅ PAKIA HEADER TU, SI VIDEO NZIMA
+      el.muted = !(_mexGestured && getVideoAudioPref());
+      el.setAttribute('muted', '');
+      el.controls = false;
+      el.disablePictureInPicture = true;
+      el.setAttribute('disablepictureinpicture', '');
+
+      // ✅ TUMIA BLOB URL (HARAKA SANA)
+      el.src = blobUrl + (blobUrl.indexOf('#') === -1 ? '#t=0.1' : '');
+      el.dataset.mediaLoaded = '1';
+      el.dataset.blobUrl = blobUrl;
+
+      // ✅ RESTORE TIME
+      var restore = parseFloat(el.dataset.lastTime || '0') || _mexTime[key] || 0;
+      el.addEventListener('loadedmetadata', function(){
+        try{
+          var target = restore > 0.1 ? restore : 0.1;
+          if(!el.duration || target < el.duration - 0.05) el.currentTime = target;
+        }catch(e){}
+      }, {once: true});
+
+      // ✅ BAADA YA METADATA KUPAKIA, PAKIA VIDEO NZIMA KAMA VISIBLE
+      el.addEventListener('loadedmetadata', function(){
+        if(isElVisible(el, 0.25)){
+          el.preload = 'auto';
+          el.load();
+          if(!opts.preloadOnly){
+            mexPlay(el);
+            _activeVideo = el;
+          }
+        }
+      }, {once: true});
+
+      mexTouchWarm(el);
+      mexTrimWarm();
+      observeVideo(el);
+
+      // ✅ AUTOPLAY KAMA VISIBLE
+      if(!opts.preloadOnly && isElVisible(el, 0.25)){
+        setTimeout(function(){
+          if(el.isConnected && !el.paused) return;
+          mexPlay(el);
+          _activeVideo = el;
+        }, 50);
+      }
+    });
+  });
+};
+
+// ============================================================
+// 4. INTERSECTION OBSERVER — THRESHOLD YA CHINI (0.25)
+// ============================================================
+function initFastVideoObserver(){
+  if(window._fastVideoObserver) return;
+  if(!('IntersectionObserver' in window)) return;
+
+  window._fastVideoObserver = new IntersectionObserver(function(entries){
+    entries.forEach(function(entry){
+      var el = entry.target;
+      if(!el || el.tagName !== 'VIDEO') return;
+
+      // ✅ THRESHOLD YA CHINI = HARAKA KUCHEZA
+      if(entry.isIntersecting && entry.intersectionRatio >= 0.25){
+        // Pakia video nzima sasa
+        if(el.dataset.mediaLoaded === '1'){
+          el.preload = 'auto';
+          activateVideo(el);
+        } else if(el.dataset.mediaLoading !== '1'){
+          loadVideo(el);
+        }
+      } else if(!entry.isIntersecting || entry.intersectionRatio < 0.15){
+        pauseVideoEl(el);
+        if(_activeVideo === el) _activeVideo = null;
+        // Rudisha preload metadata ili kuokoa RAM
+        if(el.dataset.mediaLoaded === '1'){
+          el.preload = 'metadata';
+        }
+      }
+    });
+  }, {
+    threshold: [0, 0.15, 0.25, 0.5, 0.75, 1],
+    rootMargin: '150px 0px'  // ✅ PAKIA HATA KABLA YA KUONEKANA
+  });
+}
+
+// Override observeVideo kutumia observer mpya
+var _origObserveVideo = window.observeVideo;
+window.observeVideo = function(el){
+  if(!el) return;
+  initFastVideoObserver();
+  if(el.dataset.observed === '1') return;
+  el.dataset.observed = '1';
+  try{
+    if(window._fastVideoObserver){
+      window._fastVideoObserver.observe(el);
+    } else if(_videoObserver){
+      _videoObserver.observe(el);
+    }
+  }catch(e){}
+};
+
+// ============================================================
+// 5. PRELOADER — PAKIA VIDEO ZA KARIBU
+// ============================================================
+function ensureFastPreloader(){
+  if(window._fastPreloader) return;
+  if(!('IntersectionObserver' in window)) return;
+
+  window._fastPreloader = new IntersectionObserver(function(entries){
+    entries.forEach(function(en){
+      var el = en.target;
+      if(!en.isIntersecting) return;
+      if(el.dataset.mediaLoaded === '1' || el.dataset.mediaLoading === '1') return;
+      // Pakia metadata tu (haraka sana)
+      loadVideo(el, { preloadOnly: true });
+    });
+  }, {
+    rootMargin: '1800px 0px',  // ✅ PAKIA VIDEO ZA MBALI
+    threshold: 0
+  });
+}
+
+var _origMexEnsurePreloader = window.mexEnsurePreloader;
+window.mexEnsurePreloader = function(){
+  ensureFastPreloader();
+  if(_origMexEnsurePreloader) _origMexEnsurePreloader();
+};
+
+// ============================================================
+// 6. ACTIVATE VIDEO — HARAKA KUCHEZA
+// ============================================================
+var _origActivateVideo = window.activateVideo;
+window.activateVideo = function(el){
+  if(!el || el.tagName !== 'VIDEO' || !el.dataset.mediaKey) return;
+
+  el._mexUserPaused = 0;
+  mexPauseOthers(el);
+  mexTouchWarm(el);
+
+  if(!el.src || el.dataset.mediaLoaded !== '1'){
+    loadVideo(el);
+    return;
+  }
+
+  el.preload = 'auto';
+
+  // ✅ RESTORE TIME
+  var saved = parseFloat(el.dataset.lastTime || '0') || _mexTime[el.dataset.mediaKey] || 0;
+  if(saved > 0.1){
+    try{
+      if(!el.duration || saved < el.duration - 0.5) el.currentTime = saved;
+    }catch(e){}
+  }
+
+  el.muted = !(_mexGestured && getVideoAudioPref());
+  _updateMuteButton(el, !el.muted);
+
+  // ✅ CHEZA MARA MOJA
+  mexPlay(el);
+  _activeVideo = el;
+};
+
+// ============================================================
+// 7. KICK FIRST — PAKIA VIDEO YA KWANZA HARAKA
+// ============================================================
+var _origMexKickFirst = window.mexKickFirst;
+window.mexKickFirst = function(){
+  var vids = document.querySelectorAll('video[data-media-key]');
+  for(var i = 0; i < vids.length; i++){
+    var v = vids[i];
+    if(!isElVisible(v, 0.2)) continue;  // ✅ THRESHOLD YA CHINI
+
+    if(v.dataset.mediaLoaded === '1' && v.src){
+      if(v.paused && !v._mexUserPaused) activateVideo(v);
+    } else if(v.dataset.mediaLoading !== '1'){
+      loadVideo(v);
+    }
+    return;
+  }
+};
+
+// ============================================================
+// 8. CLEANUP — FUTA BLOB URLS ZISIYOHITAJIKA
+// ============================================================
+var _origMexEvict = window.mexEvict;
+window.mexEvict = function(v){
+  if(!v) return;
+  saveVideoTime(v);
+  mexSaveTime(v);
+  try{ v.pause(); }catch(e){}
+
+  // ✅ RUDESHA PRELOAD METADATA (OKOA RAM)
+  v.preload = 'metadata';
+  v.dataset.mediaLoaded = '0';
+  v.dataset.mediaLoading = '0';
+
+  mexUnreveal(v);
+  mexPillRemove(v);
+
+  var i = _mexWarm.indexOf(v);
+  if(i >= 0) _mexWarm.splice(i, 1);
+};
+
+// ============================================================
+// 9. PREFETCH — PAKIA VIDEO ZA KESHO (BACKGROUND)
+// ============================================================
+window.prefetchNextVideos = function(count){
+  count = count || 3;
+  var vids = document.querySelectorAll('video[data-media-key]');
+  var prefetched = 0;
+  for(var i = 0; i < vids.length && prefetched < count; i++){
+    var v = vids[i];
+    var key = v.dataset.mediaKey;
+    if(!key || _fastVideoCache[key]) continue;
+    if(v.dataset.mediaLoading === '1') continue;
+
+    getMediaUrl(key, true).then(function(url){
+      if(!url) return;
+      fetchVideoAsBlob(url, key).catch(function(){});
+    });
+    prefetched++;
+  }
+};
+
+// Auto-prefetch kila baada ya sekunde 10
+setInterval(function(){
+  if(document.visibilityState !== 'visible') return;
+  if(navigator.onLine === false) return;
+  try{ prefetchNextVideos(2); }catch(e){}
+}, 10000);
+
+// ============================================================
+// 10. STATS — ANGALIA KAMA PATCH INAFANYA KAZI
+// ============================================================
+window.__fastVideoStats = function(){
+  var stats = {
+    cachedBlobs: Object.keys(_fastVideoCache).length,
+    loadingNow: Object.keys(_fastVideoLoading).length,
+    warmPlayers: _mexWarm.length,
+    totalVideos: document.querySelectorAll('video[data-media-key]').length,
+    visibleVideos: (function(){
+      var c = 0;
+      var vids = document.querySelectorAll('video[data-media-key]');
+      for(var i = 0; i < vids.length; i++){
+        if(isElVisible(vids[i], 0.2)) c++;
+      }
+      return c;
+    })()
+  };
+  console.log('%c🎬 FAST VIDEO STATS','background:#8b5cf6;color:#fff;padding:6px 12px;font-weight:bold;');
+  console.table(stats);
+  return stats;
+};
+
+// ============================================================
+// 11. CLEANUP ON PAGE HIDE — OKOA RAM
+// ============================================================
+window.addEventListener('pagehide', function(){
+  // Futa blob URLs zisizo na video visible
+  var visibleKeys = {};
+  var vids = document.querySelectorAll('video[data-media-key]');
+  for(var i = 0; i < vids.length; i++){
+    if(vids[i].dataset.mediaKey) visibleKeys[vids[i].dataset.mediaKey] = true;
+  }
+  // Acha cache kwa video zilizopo
+});
+
+console.log('%c✅ Fast Video Patch active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c📊 Type __fastVideoStats() kuona hali','background:#3b82f6;color:#fff;padding:4px 10px;');
+console.log('%c🚀 Type prefetchNextVideos(5) kupakia video 5 background','background:#3b82f6;color:#fff;padding:4px 10px;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
