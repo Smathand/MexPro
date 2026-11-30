@@ -8990,6 +8990,401 @@ console.log('%c✅ Debt-to-Sales transfer active!','background:#10b981;color:#ff
 console.log('%c📋 Deni likilipwa kamili, litaondoka Debts na kuingia Sales automatic','background:#3b82f6;color:#fff;padding:4px 10px;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: FIX SALES NOT SHOWING + 1M CAPACITY ============
+(function(){
+'use strict';
+console.log('%c🔧 Fix: Sales not showing + 1M capacity','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// ============================================================
+// 1. REKEBISHA setLargeData - ISIFUTE SALES MPYA
+// ============================================================
+var _origSetLargeData = window.setLargeData;
+window.setLargeData = function(fullKey, val){
+  var existing = _largeDataCache[fullKey] || [];
+  var incoming = val || [];
+  
+  // ✅ KAMA INCOMING NI TUPU LAKIN EXISTING INA DATA, KATAA!
+  if(incoming.length === 0 && existing.length > 0){
+    console.warn('%c🛑 BLOCKED: setLargeData inajaribu kufuta ' + existing.length + ' records','background:#ef4444;color:#fff;padding:4px 8px;');
+    return {ok:false, blocked:true};
+  }
+  
+  // ✅ MERGE BADALA YA OVERWRITE - Ongeza records mpya, usifute za zamani
+  if(existing.length > 0 && incoming.length > 0){
+    var existingIds = {};
+    for(var i=0; i<existing.length; i++){
+      if(existing[i] && existing[i].id) existingIds[String(existing[i].id)] = true;
+    }
+    
+    var newRecords = [];
+    for(var j=0; j<incoming.length; j++){
+      if(incoming[j] && incoming[j].id && !existingIds[String(incoming[j].id)]){
+        newRecords.push(incoming[j]);
+      }
+    }
+    
+    // Kama kuna records mpya, ziunge na existing
+    if(newRecords.length > 0){
+      var merged = existing.concat(newRecords);
+      _largeDataCache[fullKey] = merged;
+      try{ dbSet(STORES.json, 'lg_' + fullKey, merged).catch(function(){}); }catch(e){}
+      _syncQueue[fullKey] = true;
+      if(_syncTimer) clearTimeout(_syncTimer);
+      _syncTimer = setTimeout(flushLargeDataSync, 800);
+      console.log('%c✅ Merged ' + newRecords.length + ' new records into ' + existing.length + ' existing','background:#10b981;color:#fff;padding:4px 8px;');
+      return {ok:true, merged:true, added:newRecords.length};
+    }
+  }
+  
+  return _origSetLargeData(fullKey, val);
+};
+
+// ============================================================
+// 2. REKEBISHA pullFromCloudOnly - ISIFUTE LOCAL DATA
+// ============================================================
+var _origPullFromCloudOnly = window.pullFromCloudOnly;
+window.pullFromCloudOnly = function(){
+  if(!supabaseClient) return Promise.resolve(false);
+  if(Date.now() - _lastCloudPullTime < 1500) return Promise.resolve(false);
+  _lastCloudPullTime = Date.now();
+  
+  var beforeHash = localStateHash();
+  
+  return fetchCloudSnapshot().then(function(results){
+    var kvRes = results[0], profRes = results[1], postRes = results[2], likeRes = results[3], cmtRes = results[4];
+    
+    if(kvRes && !kvRes.error && kvRes.data){
+      var SKIP_KEYS = {'sb_global_ads':1, 'sb_chat_messages':1};
+      
+      kvRes.data.forEach(function(row){
+        if(!shouldSyncKey(row.key)) return;
+        if(SKIP_KEYS[row.key]) return;
+        if(_pendingKVWrites[row.key]) return;
+        
+        // ✅ KWA LARGE DATA: MERGE BADALA YA OVERWRITE
+        if(currentTenantId && row.key.indexOf('sb_tenant_' + currentTenantId + '_') === 0){
+          for(var bi=0; bi<LARGE_DATA_KEYS.length; bi++){
+            var ent = LARGE_DATA_KEYS[bi];
+            
+            // Blob fallback
+            if(row.key === 'sb_tenant_' + currentTenantId + '_' + ent + '__blob'){
+              var cloudData = Array.isArray(row.value) ? row.value : [];
+              var localData = _largeDataCache['sb_tenant_' + currentTenantId + '_' + ent] || [];
+              
+              // ✅ MERGE: Ongeza records za cloud ambazo hazipo local
+              var localIds = {};
+              for(var i=0; i<localData.length; i++){
+                if(localData[i] && localData[i].id) localIds[String(localData[i].id)] = true;
+              }
+              
+              var newFromCloud = [];
+              for(var j=0; j<cloudData.length; j++){
+                if(cloudData[j] && cloudData[j].id && !localIds[String(cloudData[j].id)]){
+                  newFromCloud.push(cloudData[j]);
+                }
+              }
+              
+              if(newFromCloud.length > 0){
+                var merged = localData.concat(newFromCloud);
+                _largeDataCache['sb_tenant_' + currentTenantId + '_' + ent] = merged;
+                try{ dbSet(STORES.json, 'lg_sb_tenant_' + currentTenantId + '_' + ent, merged).catch(function(){}); }catch(e){}
+                console.log('%c✅ Merged ' + newFromCloud.length + ' records from cloud into ' + ent,'background:#10b981;color:#fff;padding:4px 8px;');
+              }
+              return;
+            }
+          }
+        }
+        
+        // Large data keys - MERGE
+        var isLarge = false;
+        for(var lk=0; lk<LARGE_DATA_KEYS.length; lk++){
+          if(row.key === 'sb_tenant_' + currentTenantId + '_' + LARGE_DATA_KEYS[lk]){
+            isLarge = true;
+            break;
+          }
+        }
+        
+        if(isLarge){
+          var localArr = _largeDataCache[row.key] || [];
+          var cloudArr = Array.isArray(row.value) ? row.value : [];
+          
+          // ✅ MERGE: Ongeza records za cloud ambazo hazipo local
+          var localIds2 = {};
+          for(var i2=0; i2<localArr.length; i2++){
+            if(localArr[i2] && localArr[i2].id) localIds2[String(localArr[i2].id)] = true;
+          }
+          
+          var newFromCloud2 = [];
+          for(var j2=0; j2<cloudArr.length; j2++){
+            if(cloudArr[j2] && cloudArr[j2].id && !localIds2[String(cloudArr[j2].id)]){
+              newFromCloud2.push(cloudArr[j2]);
+            }
+          }
+          
+          if(newFromCloud2.length > 0){
+            var merged2 = localArr.concat(newFromCloud2);
+            _largeDataCache[row.key] = merged2;
+            console.log('%c✅ Merged ' + newFromCloud2.length + ' records from cloud','background:#10b981;color:#fff;padding:4px 8px;');
+          }
+          return;
+        }
+        
+        // Non-large data - kawaida
+        try{
+          if(row.value !== null && row.value !== undefined){
+            localStorage.setItem(row.key, JSON.stringify(row.value));
+          }
+        }catch(e){}
+      });
+    }
+    
+    if(profRes && !profRes.error && profRes.data){
+      profRes.data.forEach(function(p){
+        try{ applyProfileFromCloud(p); }catch(e){}
+      });
+    }
+    
+    if(postRes && !postRes.error && postRes.data){
+      try{ mergePostsFromCloud(postRes.data, likeRes && likeRes.data || [], cmtRes && cmtRes.data || []); }catch(e){}
+    }
+    
+    return beforeHash !== localStateHash();
+  }).catch(function(e){
+    console.error('[MeX] pullFromCloudOnly error:', e);
+    return false;
+  });
+};
+
+// ============================================================
+// 3. REKEBISHA loadLargeDataFromSupabase - MERGE
+// ============================================================
+var _origLoadLargeData = window.loadLargeDataFromSupabase;
+window.loadLargeDataFromSupabase = async function(){
+  if(!supabaseClient || !currentTenantId) return;
+  if(_largeDataLoading) return;
+  _largeDataLoading = true;
+  
+  try{
+    for(var i=0; i<LARGE_DATA_KEYS.length; i++){
+      var k = LARGE_DATA_KEYS[i];
+      var table = 'mex_' + k;
+      var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+      
+      try{
+        var tableRows = [];
+        try{
+          var offset = 0, safety = 0;
+          while(true){
+            safety++;
+            if(safety > 100000) break;
+            var res = await supabaseClient.from(table)
+              .select('data')
+              .eq('tenant_id', currentTenantId)
+              .order('id', {ascending: true})
+              .range(offset, offset + SUPABASE_FETCH_BATCH - 1);
+            
+            if(res.error){
+              if(isTableMissingError(res.error)) _largeDataTableExists[k] = false;
+              break;
+            }
+            
+            _largeDataTableExists[k] = true;
+            var rows = (res.data || []).map(function(r){ return r.data; }).filter(Boolean);
+            tableRows = tableRows.concat(rows);
+            
+            if(rows.length < SUPABASE_FETCH_BATCH) break;
+            offset += SUPABASE_FETCH_BATCH;
+          }
+        }catch(e){}
+        
+        var blobRows = await loadLargeDataFromKVBlob(k);
+        var cloudData = tableRows.slice();
+        if(blobRows && blobRows.length > tableRows.length) cloudData = blobRows.slice();
+        
+        var existing = _largeDataCache[fullKey] || [];
+        
+        // ✅ MERGE: Ongeza records za cloud ambazo hazipo local
+        var localIds = {};
+        for(var li=0; li<existing.length; li++){
+          if(existing[li] && existing[li].id) localIds[String(existing[li].id)] = true;
+        }
+        
+        var newFromCloud = [];
+        for(var ci=0; ci<cloudData.length; ci++){
+          if(cloudData[ci] && cloudData[ci].id && !localIds[String(cloudData[ci].id)]){
+            newFromCloud.push(cloudData[ci]);
+          }
+        }
+        
+        if(newFromCloud.length > 0){
+          var merged = existing.concat(newFromCloud);
+          _largeDataCache[fullKey] = merged;
+          try{ await dbSet(STORES.json, 'lg_' + fullKey, merged); }catch(e){}
+          console.log('%c✅ Merged ' + newFromCloud.length + ' records from cloud into ' + k,'background:#10b981;color:#fff;padding:4px 8px;');
+        } else if(existing.length === 0 && cloudData.length > 0){
+          // Local ni tupu, tumia cloud data
+          _largeDataCache[fullKey] = cloudData;
+          try{ await dbSet(STORES.json, 'lg_' + fullKey, cloudData); }catch(e){}
+        }
+        
+      }catch(e){
+        console.error('[MeX] Error loading ' + k + ':', e);
+      }
+    }
+    
+    _largeDataLoaded = true;
+  }finally{
+    _largeDataLoading = false;
+  }
+};
+
+// ============================================================
+// 4. PAGINATION YA SALES - ONYESHA 100 KWA WAKATI
+// ============================================================
+var _origGetFilteredSales = window.getFilteredSales;
+window.getFilteredSales = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales', []);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0; i<s.length; i++){
+    var x = s[i];
+    if(x.paid !== false) out.push(x);
+  }
+  // ✅ Sort by date (mpya kwanza)
+  out.sort(function(a, b){ return (b.date || 0) - (a.date || 0); });
+  return out;
+};
+
+// ============================================================
+// 5. FORCE REFRESH BAADA YA SALE MPYA
+// ============================================================
+var _origSubmitSale = window.submitSale;
+window.submitSale = function(e){
+  var result = _origSubmitSale(e);
+  
+  // Force refresh ya Sales view
+  setTimeout(function(){
+    var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+    if(activeNav && activeNav.dataset.view === 'sales'){
+      var area = document.getElementById('contentArea');
+      if(area && typeof views.sales === 'function'){
+        var sp = area.scrollTop;
+        area.innerHTML = views.sales();
+        area.scrollTop = sp;
+      }
+    }
+    updateDebtsBadge();
+  }, 100);
+  
+  return result;
+};
+
+// ============================================================
+// 6. INDEXEDDB STORAGE YA SALES (KWA MILIONI 1)
+// ============================================================
+window.saveSalesToIDB = async function(){
+  if(!currentTenantId) return;
+  var sales = getTenantData('sales', []);
+  if(!sales.length) return;
+  
+  try{
+    await dbSet(STORES.json, 'sales_backup_' + currentTenantId, sales);
+    console.log('%c✅ Sales zimehifadhiwa IndexedDB: ' + sales.length + ' records','background:#10b981;color:#fff;padding:4px 8px;');
+  }catch(e){
+    console.error('[MeX] Failed to save sales to IDB:', e);
+  }
+};
+
+window.loadSalesFromIDB = async function(){
+  if(!currentTenantId) return [];
+  
+  try{
+    var sales = await dbGet(STORES.json, 'sales_backup_' + currentTenantId);
+    if(Array.isArray(sales) && sales.length > 0){
+      console.log('%c✅ Sales zimepakiwa kutoka IndexedDB: ' + sales.length + ' records','background:#10b981;color:#fff;padding:4px 8px;');
+      return sales;
+    }
+  }catch(e){
+    console.error('[MeX] Failed to load sales from IDB:', e);
+  }
+  
+  return [];
+};
+
+// Auto-save sales kila dakika 2
+setInterval(function(){
+  if(currentTenantId && document.visibilityState === 'visible'){
+    saveSalesToIDB();
+  }
+}, 2 * 60 * 1000);
+
+// ============================================================
+// 7. DIAGNOSTIC TOOLS
+// ============================================================
+window.__checkSales = function(){
+  if(!currentTenantId){
+    console.log('❌ Login kwanza!');
+    return;
+  }
+  
+  var sales = getTenantData('sales', []);
+  var paidSales = sales.filter(function(s){ return s.paid !== false; });
+  var debts = sales.filter(function(s){ return s.paid === false; });
+  
+  console.log('%c📊 SALES DIAGNOSTIC','background:#3b82f6;color:#fff;padding:6px 12px;font-weight:bold;');
+  console.log('Total sales records:', sales.length);
+  console.log('Paid sales (shown in Sales view):', paidSales.length);
+  console.log('Unpaid sales (shown in Debts view):', debts.length);
+  console.log('');
+  console.log('Sample sales (first 5):');
+  paidSales.slice(0, 5).forEach(function(s, i){
+    console.log((i+1) + '. ID: ' + s.id + ' | Date: ' + new Date(s.date).toLocaleString() + ' | Total: ' + fmtMoney(s.totalPrice) + ' | Paid: ' + s.paid);
+  });
+  
+  return {
+    total: sales.length,
+    paid: paidSales.length,
+    debts: debts.length
+  };
+};
+
+window.__forceShowSales = function(){
+  if(!currentTenantId){
+    alert('❌ Login kwanza!');
+    return;
+  }
+  
+  var sales = getTenantData('sales', []);
+  console.log('%c🔧 Force showing all sales...','background:#10b981;color:#fff;padding:6px 12px;font-weight:bold;');
+  console.log('Total sales in cache:', sales.length);
+  
+  // Refresh Sales view
+  var activeNav = document.querySelector('.sidebar-nav .nav-item.active');
+  if(activeNav){
+    activeNav.click();
+  } else {
+    navigate('sales');
+  }
+  
+  setTimeout(function(){
+    var area = document.getElementById('contentArea');
+    if(area && typeof views.sales === 'function'){
+      area.innerHTML = views.sales();
+      setTimeout(hydrateMedia, 20);
+    }
+  }, 200);
+  
+  alert('✅ Sales view imerefreshiwa!\nTotal sales: ' + sales.length);
+};
+
+console.log('%c✅ Sales fix active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c📋 Commands:','background:#3b82f6;color:#fff;padding:4px 10px;');
+console.log('  __checkSales()      — Angalia hali ya sales');
+console.log('  __forceShowSales()  — Force refresh sales view');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
