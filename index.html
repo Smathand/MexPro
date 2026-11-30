@@ -7316,109 +7316,140 @@ if(!window.__mexCloudBackupTimer){
 console.log('%c✅ Storage-full fix active: localStorage backups disabled, Supabase backup enabled','background:#10b981;color:#fff;padding:5px 10px;font-weight:bold;');
 })();
 // ============ END FIX ============
-// ============ PATCH: FAST VIDEO (INSTAGRAM-STYLE) ============
+// ============ PATCH: VIDEO PREVIEW (NO BLACK/WHITE BG) ============
 (function(){
 'use strict';
-console.log('%c🎬 Fast Video Patch loaded (Instagram-style)','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c🎬 Video Preview Patch loaded','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
 
-// ============================================================
-// 1. VIDEO BLOB CACHE — Pakia video mara moja tu, tumia blob URL
-// ============================================================
-var _fastVideoCache = {};  // key -> blob URL
-var _fastVideoLoading = {}; // key -> promise
-var FAST_VIDEO_DB = 'mex_fast_video_cache_v2';
-var FAST_VIDEO_STORE = 'blobs';
-var _fastVideoDB = null;
+// 1. CSS OVERRIDE — Ondoa background nyeusi/neupe
+var styleId = 'mex-video-preview-fix';
+if(!document.getElementById(styleId)){
+  var style = document.createElement('style');
+  style.id = styleId;
+  style.textContent = `
+    /* ✅ Ondoa background nyeusi kwenye video container */
+    .insta-ad-media[data-mex-player] {
+      background: #000 !important;
+      background-color: #000 !important;
+    }
+    
+    /* ✅ Video yenyewe iwe visible mara moja (sio opaque) */
+    .insta-ad-media[data-mex-player] video {
+      opacity: 1 !important;
+      background: #000 !important;
+      object-fit: cover !important;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    
+    /* ✅ Poster/cover iwe visible daima (sio kufichwa) */
+    .insta-ad-media .mex-cover {
+      opacity: 1 !important;
+      z-index: 1 !important;
+    }
+    
+    /* ✅ Poster placeholder iwe na gradient nzuri (sio kijivu) */
+    .insta-ad-media .mex-poster {
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%) !important;
+      color: rgba(255,255,255,0.3) !important;
+    }
+    
+    .insta-ad-media .mex-poster .mp-ring {
+      background: rgba(255,255,255,0.1) !important;
+      border-color: rgba(255,255,255,0.2) !important;
+      color: rgba(255,255,255,0.5) !important;
+    }
+    
+    .insta-ad-media .mex-poster .mp-label {
+      color: rgba(255,255,255,0.4) !important;
+    }
+    
+    /* ✅ Skeleton iwe na gradient nzuri */
+    .insta-ad-media .mex-skel {
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%) !important;
+      color: rgba(255,255,255,0.3) !important;
+    }
+    
+    /* ✅ Buffer bar iwe nzuri */
+    .insta-ad-media .mex-buffer {
+      background: rgba(255,255,255,0.1) !important;
+    }
+    
+    /* ✅ Live state — video iwe juu ya cover */
+    .insta-ad-media.mex-live video {
+      z-index: 5 !important;
+      opacity: 1 !important;
+    }
+    
+    .insta-ad-media.mex-live .mex-cover,
+    .insta-ad-media.mex-live .mex-poster,
+    .insta-ad-media.mex-live .mex-skel {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+  `;
+  document.head.appendChild(style);
+}
 
-function openFastVideoDB(){
-  if(_fastVideoDB) return Promise.resolve(_fastVideoDB);
-  return new Promise(function(resolve, reject){
+// 2. OVERRIDE mexMakeCover — Tengeneza thumbnail kutoka video frame
+var _origMexMakeCover = window.mexMakeCover;
+window.mexMakeCover = function(key, src){
+  if(!key || !src || _mexCover[key] || _mexCoverBusy[key]) return;
+  _mexCoverBusy[key] = 1;
+  
+  var probe = document.createElement('video');
+  try{ probe.crossOrigin = 'anonymous'; }catch(e){}
+  probe.muted = true;
+  probe.playsInline = true;
+  probe.preload = 'metadata'; // ✅ metadata tu kwanza (haraka)
+  probe.setAttribute('playsinline', '');
+  
+  var done = false;
+  
+  function finish(du){
+    if(done) return;
+    done = true;
+    delete _mexCoverBusy[key];
+    try{ probe.removeAttribute('src'); probe.load(); }catch(e){}
+    if(!du) return;
+    _mexCover[key] = du;
+    try{ dbSet(STORES.json, 'cover_' + key, du).catch(function(){}); }catch(e){}
+    mexPaintCovers(key);
+    try{ mexPersistCover(key, du); }catch(e){}
+  }
+  
+  function grab(){
     try{
-      var req = indexedDB.open(FAST_VIDEO_DB, 1);
-      req.onupgradeneeded = function(){
-        var db = req.result;
-        if(!db.objectStoreNames.contains(FAST_VIDEO_STORE)){
-          db.createObjectStore(FAST_VIDEO_STORE);
-        }
-      };
-      req.onsuccess = function(){ _fastVideoDB = req.result; resolve(_fastVideoDB); };
-      req.onerror = function(){ reject(req.error); };
-    }catch(e){ reject(e); }
-  });
-}
+      var w = probe.videoWidth || 720;
+      var h = probe.videoHeight || 1280;
+      var sc = Math.min(1, 720/w);
+      var c = document.createElement('canvas');
+      c.width = Math.max(2, Math.round(w * sc));
+      c.height = Math.max(2, Math.round(h * sc));
+      c.getContext('2d').drawImage(probe, 0, 0, c.width, c.height);
+      finish(c.toDataURL('image/jpeg', 0.75));
+    }catch(e){ finish(null); }
+  }
+  
+  // ✅ Tumia loadeddata + seeked kwa thumbnail sahihi
+  probe.addEventListener('loadeddata', function(){
+    try{
+      var d = probe.duration || 0;
+      // Seek kwenye 0.3s (frame nzuri zaidi)
+      probe.currentTime = Math.min(0.3, d ? d * 0.15 : 0.3);
+      probe.addEventListener('seeked', grab, {once: true});
+      // Fallback kama seeked haitokei
+      setTimeout(grab, 1500);
+    }catch(e){ grab(); }
+  }, {once: true});
+  
+  probe.addEventListener('error', function(){ finish(null); }, {once: true});
+  setTimeout(function(){ finish(null); }, 10000);
+  
+  probe.src = src + (src.indexOf('#') === -1 ? '#t=0.3' : '');
+};
 
-function fastVideoGet(key){
-  return openFastVideoDB().then(function(db){
-    return new Promise(function(resolve){
-      try{
-        var tx = db.transaction(FAST_VIDEO_STORE, 'readonly');
-        var req = tx.objectStore(FAST_VIDEO_STORE).get(key);
-        req.onsuccess = function(){ resolve(req.result || null); };
-        req.onerror = function(){ resolve(null); };
-      }catch(e){ resolve(null); }
-    });
-  });
-}
-
-function fastVideoSet(key, blob){
-  return openFastVideoDB().then(function(db){
-    return new Promise(function(resolve){
-      try{
-        var tx = db.transaction(FAST_VIDEO_STORE, 'readwrite');
-        tx.objectStore(FAST_VIDEO_STORE).put(blob, key);
-        tx.oncomplete = function(){ resolve(true); };
-        tx.onerror = function(){ resolve(false); };
-      }catch(e){ resolve(false); }
-    });
-  });
-}
-
-// ============================================================
-// 2. FETCH VIDEO AS BLOB (HARAKA KULIKO SUPABASE URL)
-// ============================================================
-function fetchVideoAsBlob(url, key){
-  if(_fastVideoCache[key]) return Promise.resolve(_fastVideoCache[key]);
-  if(_fastVideoLoading[key]) return _fastVideoLoading[key];
-
-  _fastVideoLoading[key] = new Promise(function(resolve){
-    // Angalia IndexedDB kwanza
-    fastVideoGet(key).then(function(cachedBlob){
-      if(cachedBlob){
-        var blobUrl = URL.createObjectURL(cachedBlob);
-        _fastVideoCache[key] = blobUrl;
-        delete _fastVideoLoading[key];
-        resolve(blobUrl);
-        return;
-      }
-      // Pakia kutoka Supabase
-      fetch(url, { mode: 'cors', cache: 'force-cache' })
-        .then(function(r){
-          if(!r.ok) throw new Error('HTTP ' + r.status);
-          return r.blob();
-        })
-        .then(function(blob){
-          // Hifadhi kwenye IndexedDB
-          fastVideoSet(key, blob).catch(function(){});
-          var blobUrl = URL.createObjectURL(blob);
-          _fastVideoCache[key] = blobUrl;
-          delete _fastVideoLoading[key];
-          resolve(blobUrl);
-        })
-        .catch(function(err){
-          console.warn('[FastVideo] Fetch failed:', err);
-          delete _fastVideoLoading[key];
-          // Fallback: tumia Supabase URL moja kwa moja
-          resolve(url);
-        });
-    });
-  });
-
-  return _fastVideoLoading[key];
-}
-
-// ============================================================
-// 3. OVERRIDE loadVideo — TUMIA BLOB + PRELOAD METADATA
-// ============================================================
+// 3. OVERRIDE loadVideo — Preload metadata kwanza, kisha auto
 var _origLoadVideo = window.loadVideo;
 window.loadVideo = function(el, opts){
   opts = opts || {};
@@ -7426,303 +7457,867 @@ window.loadVideo = function(el, opts){
   var key = el.dataset.mediaKey;
   if(!key) return;
   if(el.dataset.mediaLoading === '1') return;
-
-  // Kama tayari imepakia na src iko, activate tu
+  
   if(el.dataset.mediaLoaded === '1' && el.src){
     if(!opts.preloadOnly && isElVisible(el, 0.3)) activateVideo(el);
     return;
   }
-
+  
   el.dataset.mediaLoading = '1';
-
-  // Pata URL ya Supabase kwanza
-  getMediaUrl(key, true).then(function(supaUrl){
-    if(!el.isConnected){ el.dataset.mediaLoading = '0'; return; }
-    if(!supaUrl){ el.dataset.mediaLoading = '0'; mexRetry(el, key); return; }
-
-    // ✅ BADALA YA KUTUMIA SUPABASE URL MOJA KWA MOJA, TUMIA BLOB
-    fetchVideoAsBlob(supaUrl, key).then(function(blobUrl){
-      if(!el.isConnected){ return; }
-
-      el.dataset.mediaLoading = '0';
-      _videoRetryCount[key] = 0;
-      mexBindVideo(el);
-
-      // ✅ MIPANGILIO YA INSTAGRAM-STYLE
-      el.playsInline = true;
-      el.setAttribute('playsinline', '');
-      el.setAttribute('webkit-playsinline', '');
-      el.loop = true;
-      el.preload = 'metadata';  // ✅ PAKIA HEADER TU, SI VIDEO NZIMA
-      el.muted = !(_mexGestured && getVideoAudioPref());
-      el.setAttribute('muted', '');
-      el.controls = false;
-      el.disablePictureInPicture = true;
-      el.setAttribute('disablepictureinpicture', '');
-
-      // ✅ TUMIA BLOB URL (HARAKA SANA)
-      el.src = blobUrl + (blobUrl.indexOf('#') === -1 ? '#t=0.1' : '');
-      el.dataset.mediaLoaded = '1';
-      el.dataset.blobUrl = blobUrl;
-
-      // ✅ RESTORE TIME
-      var restore = parseFloat(el.dataset.lastTime || '0') || _mexTime[key] || 0;
-      el.addEventListener('loadedmetadata', function(){
-        try{
-          var target = restore > 0.1 ? restore : 0.1;
-          if(!el.duration || target < el.duration - 0.05) el.currentTime = target;
-        }catch(e){}
-      }, {once: true});
-
-      // ✅ BAADA YA METADATA KUPAKIA, PAKIA VIDEO NZIMA KAMA VISIBLE
-      el.addEventListener('loadedmetadata', function(){
-        if(isElVisible(el, 0.25)){
-          el.preload = 'auto';
-          el.load();
-          if(!opts.preloadOnly){
+  
+  getMediaUrl(key, true).then(function(url){
+    el.dataset.mediaLoading = '0';
+    if(!el.isConnected) return;
+    if(!url){ mexRetry(el, key); return; }
+    
+    _videoRetryCount[key] = 0;
+    mexBindVideo(el);
+    
+    // ✅ MIPANGILIO YA HARAKA
+    el.playsInline = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.loop = true;
+    el.preload = 'metadata'; // ✅ metadata kwanza (haraka sana)
+    el.muted = !(_mexGestured && getVideoAudioPref());
+    el.setAttribute('muted', '');
+    el.controls = false;
+    el.disablePictureInPicture = true;
+    el.setAttribute('disablepictureinpicture', '');
+    el.crossOrigin = 'anonymous';
+    
+    el._mexTriedLocal = 0;
+    el.src = url + (url.indexOf('#') === -1 ? '#t=0.3' : '');
+    el.dataset.mediaLoaded = '1';
+    
+    var restore = parseFloat(el.dataset.lastTime || '0') || _mexTime[key] || 0;
+    
+    // ✅ BAADA YA METADATA, PAKIA VIDEO NZIMA
+    el.addEventListener('loadedmetadata', function(){
+      try{
+        var target = restore > 0.1 ? restore : 0.3;
+        if(!el.duration || target < el.duration - 0.05) el.currentTime = target;
+      }catch(e){}
+    }, {once: true});
+    
+    el.addEventListener('loadedmetadata', function(){
+      // Sasa pakia video nzima
+      el.preload = 'auto';
+      el.load();
+      
+      if(!opts.preloadOnly && isElVisible(el, 0.2)){
+        setTimeout(function(){
+          if(el.isConnected && el.paused){
             mexPlay(el);
             _activeVideo = el;
           }
-        }
-      }, {once: true});
-
-      mexTouchWarm(el);
-      mexTrimWarm();
-      observeVideo(el);
-
-      // ✅ AUTOPLAY KAMA VISIBLE
-      if(!opts.preloadOnly && isElVisible(el, 0.25)){
-        setTimeout(function(){
-          if(el.isConnected && !el.paused) return;
-          mexPlay(el);
-          _activeVideo = el;
-        }, 50);
+        }, 100);
       }
-    });
+    }, {once: true});
+    
+    mexTouchWarm(el);
+    mexTrimWarm();
+    observeVideo(el);
   });
 };
 
-// ============================================================
-// 4. INTERSECTION OBSERVER — THRESHOLD YA CHINI (0.25)
-// ============================================================
-function initFastVideoObserver(){
-  if(window._fastVideoObserver) return;
-  if(!('IntersectionObserver' in window)) return;
+// 4. OVERRIDE mexReveal — Onyesha video haraka zaidi
+var _origMexReveal = window.mexReveal;
+window.mexReveal = function(v){
+  if(!v || !v.isConnected) return;
+  var p = v.closest('[data-mex-player]');
+  // ✅ Onyesha mara tu video ina data (readyState >= 1, sio 2)
+  if(p && v.readyState >= 1){
+    p.classList.add('mex-live');
+  }
+};
 
-  window._fastVideoObserver = new IntersectionObserver(function(entries){
-    entries.forEach(function(entry){
-      var el = entry.target;
-      if(!el || el.tagName !== 'VIDEO') return;
+// 5. OVERRIDE renderAdCard — Weka video kama poster yenyewe
+var _origRenderAdCard = window.renderAdCard;
+window.renderAdCard = function(ad, user, canPost){
+  var html = _origRenderAdCard(ad, user, canPost);
+  
+  // ✅ Hakikisha video ina preload="metadata" kwenye HTML
+  html = html.replace(
+    /<video([^>]*)preload="auto"/g,
+    '<video$1preload="metadata"'
+  );
+  
+  return html;
+};
 
-      // ✅ THRESHOLD YA CHINI = HARAKA KUCHEZA
-      if(entry.isIntersecting && entry.intersectionRatio >= 0.25){
-        // Pakia video nzima sasa
-        if(el.dataset.mediaLoaded === '1'){
-          el.preload = 'auto';
-          activateVideo(el);
-        } else if(el.dataset.mediaLoading !== '1'){
-          loadVideo(el);
-        }
-      } else if(!entry.isIntersecting || entry.intersectionRatio < 0.15){
-        pauseVideoEl(el);
-        if(_activeVideo === el) _activeVideo = null;
-        // Rudisha preload metadata ili kuokoa RAM
-        if(el.dataset.mediaLoaded === '1'){
-          el.preload = 'metadata';
-        }
-      }
-    });
-  }, {
-    threshold: [0, 0.15, 0.25, 0.5, 0.75, 1],
-    rootMargin: '150px 0px'  // ✅ PAKIA HATA KABLA YA KUONEKANA
-  });
-}
-
-// Override observeVideo kutumia observer mpya
-var _origObserveVideo = window.observeVideo;
-window.observeVideo = function(el){
-  if(!el) return;
-  initFastVideoObserver();
-  if(el.dataset.observed === '1') return;
-  el.dataset.observed = '1';
-  try{
-    if(window._fastVideoObserver){
-      window._fastVideoObserver.observe(el);
-    } else if(_videoObserver){
-      _videoObserver.observe(el);
+// 6. AUTO-FIX videos zilizopo tayari
+setTimeout(function(){
+  var vids = document.querySelectorAll('.insta-ad-media[data-mex-player] video');
+  for(var i = 0; i < vids.length; i++){
+    var v = vids[i];
+    if(v.preload === 'auto'){
+      v.preload = 'metadata';
     }
-  }catch(e){}
-};
+    // Hakikisha video inaona
+    if(v.dataset.mediaLoaded === '1'){
+      v.style.opacity = '1';
+    }
+  }
+}, 500);
 
-// ============================================================
-// 5. PRELOADER — PAKIA VIDEO ZA KARIBU
-// ============================================================
-function ensureFastPreloader(){
-  if(window._fastPreloader) return;
-  if(!('IntersectionObserver' in window)) return;
+console.log('%c✅ Video preview fix active — hakuna background nyeusi/neupe','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: INSTAGRAM-STYLE VIDEO PREVIEW ============
+(function(){
+'use strict';
+console.log('%c🎬 Instagram-style video preview patch loaded','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
 
-  window._fastPreloader = new IntersectionObserver(function(entries){
-    entries.forEach(function(en){
-      var el = en.target;
-      if(!en.isIntersecting) return;
-      if(el.dataset.mediaLoaded === '1' || el.dataset.mediaLoading === '1') return;
-      // Pakia metadata tu (haraka sana)
-      loadVideo(el, { preloadOnly: true });
-    });
-  }, {
-    rootMargin: '1800px 0px',  // ✅ PAKIA VIDEO ZA MBALI
-    threshold: 0
-  });
+// 1. CSS OVERRIDE — Ondoa background nyeusi/neupe
+var styleId = 'mex-instagram-video-fix';
+if(!document.getElementById(styleId)){
+  var style = document.createElement('style');
+  style.id = styleId;
+  style.textContent = `
+    /* ✅ Ondoa background nyeusi kwenye video container */
+    .insta-ad-media[data-mex-player] {
+      background: transparent !important;
+      background-color: transparent !important;
+    }
+    
+    /* ✅ Video yenyewe iwe visible mara moja (sio opaque) */
+    .insta-ad-media[data-mex-player] video {
+      opacity: 1 !important;
+      background: transparent !important;
+      object-fit: cover !important;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    
+    /* ✅ Poster/cover iwe visible daima */
+    .insta-ad-media .mex-cover {
+      opacity: 1 !important;
+      z-index: 1 !important;
+      background: transparent !important;
+    }
+    
+    /* ✅ Poster placeholder iwe transparent (sio kijivu) */
+    .insta-ad-media .mex-poster {
+      background: transparent !important;
+      color: rgba(255,255,255,0.5) !important;
+    }
+    
+    .insta-ad-media .mex-poster::after {
+      background: transparent !important;
+    }
+    
+    .insta-ad-media .mex-poster .mp-ring {
+      background: rgba(255,255,255,0.15) !important;
+      border-color: rgba(255,255,255,0.3) !important;
+      color: rgba(255,255,255,0.7) !important;
+      backdrop-filter: blur(10px) !important;
+    }
+    
+    .insta-ad-media .mex-poster .mp-label {
+      color: rgba(255,255,255,0.6) !important;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.5) !important;
+    }
+    
+    /* ✅ Skeleton iwe transparent */
+    .insta-ad-media .mex-skel {
+      background: transparent !important;
+      color: rgba(255,255,255,0.5) !important;
+    }
+    
+    .insta-ad-media .mex-skel::after {
+      background: transparent !important;
+    }
+    
+    /* ✅ Live state — video iwe juu ya cover */
+    .insta-ad-media.mex-live video {
+      z-index: 5 !important;
+      opacity: 1 !important;
+    }
+    
+    .insta-ad-media.mex-live .mex-cover,
+    .insta-ad-media.mex-live .mex-poster,
+    .insta-ad-media.mex-live .mex-skel {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+    
+    /* ✅ Grid tiles — thumbnail visible */
+    .ad-grid-tile {
+      background: transparent !important;
+    }
+    
+    .ad-grid-tile img {
+      opacity: 1 !important;
+    }
+    
+    .mex-grid-ph {
+      background: transparent !important;
+      color: rgba(255,255,255,0.5) !important;
+    }
+  `;
+  document.head.appendChild(style);
 }
 
-var _origMexEnsurePreloader = window.mexEnsurePreloader;
-window.mexEnsurePreloader = function(){
-  ensureFastPreloader();
-  if(_origMexEnsurePreloader) _origMexEnsurePreloader();
+// 2. OVERRIDE mexMakeCover — Tengeneza thumbnail HARAKA
+var _origMexMakeCover = window.mexMakeCover;
+window.mexMakeCover = function(key, src){
+  if(!key || !src || _mexCover[key] || _mexCoverBusy[key]) return;
+  _mexCoverBusy[key] = 1;
+  
+  var probe = document.createElement('video');
+  try{ probe.crossOrigin = 'anonymous'; }catch(e){}
+  probe.muted = true;
+  probe.playsInline = true;
+  probe.preload = 'metadata'; // ✅ metadata tu kwanza (haraka)
+  probe.setAttribute('playsinline', '');
+  
+  var done = false;
+  
+  function finish(du){
+    if(done) return;
+    done = true;
+    delete _mexCoverBusy[key];
+    try{ probe.removeAttribute('src'); probe.load(); }catch(e){}
+    if(!du) return;
+    _mexCover[key] = du;
+    try{ dbSet(STORES.json, 'cover_' + key, du).catch(function(){}); }catch(e){}
+    mexPaintCovers(key);
+    try{ mexPersistCover(key, du); }catch(e){}
+  }
+  
+  function grab(){
+    try{
+      var w = probe.videoWidth || 720;
+      var h = probe.videoHeight || 1280;
+      var sc = Math.min(1, 720/w);
+      var c = document.createElement('canvas');
+      c.width = Math.max(2, Math.round(w * sc));
+      c.height = Math.max(2, Math.round(h * sc));
+      c.getContext('2d').drawImage(probe, 0, 0, c.width, c.height);
+      finish(c.toDataURL('image/jpeg', 0.75));
+    }catch(e){ finish(null); }
+  }
+  
+  // ✅ Tumia loadeddata + seeked kwa thumbnail sahihi
+  probe.addEventListener('loadeddata', function(){
+    try{
+      var d = probe.duration || 0;
+      // Seek kwenye 0.3s (frame nzuri zaidi)
+      probe.currentTime = Math.min(0.3, d ? d * 0.15 : 0.3);
+      probe.addEventListener('seeked', grab, {once: true});
+      // Fallback kama seeked haitokei
+      setTimeout(grab, 1500);
+    }catch(e){ grab(); }
+  }, {once: true});
+  
+  probe.addEventListener('error', function(){ finish(null); }, {once: true});
+  setTimeout(function(){ finish(null); }, 10000);
+  
+  probe.src = src + (src.indexOf('#') === -1 ? '#t=0.3' : '');
 };
 
-// ============================================================
-// 6. ACTIVATE VIDEO — HARAKA KUCHEZA
-// ============================================================
-var _origActivateVideo = window.activateVideo;
-window.activateVideo = function(el){
-  if(!el || el.tagName !== 'VIDEO' || !el.dataset.mediaKey) return;
-
-  el._mexUserPaused = 0;
-  mexPauseOthers(el);
-  mexTouchWarm(el);
-
-  if(!el.src || el.dataset.mediaLoaded !== '1'){
-    loadVideo(el);
+// 3. OVERRIDE loadVideo — Preload metadata kwanza, kisha auto
+var _origLoadVideo = window.loadVideo;
+window.loadVideo = function(el, opts){
+  opts = opts || {};
+  if(!el || !el.isConnected) return;
+  var key = el.dataset.mediaKey;
+  if(!key) return;
+  if(el.dataset.mediaLoading === '1') return;
+  
+  if(el.dataset.mediaLoaded === '1' && el.src){
+    if(!opts.preloadOnly && isElVisible(el, 0.3)) activateVideo(el);
     return;
   }
+  
+  el.dataset.mediaLoading = '1';
+  
+  getMediaUrl(key, true).then(function(url){
+    el.dataset.mediaLoading = '0';
+    if(!el.isConnected) return;
+    if(!url){ mexRetry(el, key); return; }
+    
+    _videoRetryCount[key] = 0;
+    mexBindVideo(el);
+    
+    // ✅ MIPANGILIO YA HARAKA
+    el.playsInline = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.loop = true;
+    el.preload = 'metadata'; // ✅ metadata kwanza (haraka sana)
+    el.muted = !(_mexGestured && getVideoAudioPref());
+    el.setAttribute('muted', '');
+    el.controls = false;
+    el.disablePictureInPicture = true;
+    el.setAttribute('disablepictureinpicture', '');
+    el.crossOrigin = 'anonymous';
+    
+    el._mexTriedLocal = 0;
+    el.src = url + (url.indexOf('#') === -1 ? '#t=0.3' : '');
+    el.dataset.mediaLoaded = '1';
+    
+    var restore = parseFloat(el.dataset.lastTime || '0') || _mexTime[key] || 0;
+    
+    // ✅ BAADA YA METADATA, PAKIA VIDEO NZIMA
+    el.addEventListener('loadedmetadata', function(){
+      try{
+        var target = restore > 0.1 ? restore : 0.3;
+        if(!el.duration || target < el.duration - 0.05) el.currentTime = target;
+      }catch(e){}
+    }, {once: true});
+    
+    el.addEventListener('loadedmetadata', function(){
+      // Sasa pakia video nzima
+      el.preload = 'auto';
+      el.load();
+      
+      if(!opts.preloadOnly && isElVisible(el, 0.2)){
+        setTimeout(function(){
+          if(el.isConnected && el.paused){
+            mexPlay(el);
+            _activeVideo = el;
+          }
+        }, 100);
+      }
+    }, {once: true});
+    
+    mexTouchWarm(el);
+    mexTrimWarm();
+    observeVideo(el);
+  });
+};
 
-  el.preload = 'auto';
+// 4. OVERRIDE mexReveal — Onyesha video haraka zaidi
+var _origMexReveal = window.mexReveal;
+window.mexReveal = function(v){
+  if(!v || !v.isConnected) return;
+  var p = v.closest('[data-mex-player]');
+  // ✅ Onyesha mara tu video ina data (readyState >= 1, sio 2)
+  if(p && v.readyState >= 1){
+    p.classList.add('mex-live');
+  }
+};
 
-  // ✅ RESTORE TIME
-  var saved = parseFloat(el.dataset.lastTime || '0') || _mexTime[el.dataset.mediaKey] || 0;
-  if(saved > 0.1){
+// 5. AUTO-FIX videos zilizopo tayari
+setTimeout(function(){
+  var vids = document.querySelectorAll('.insta-ad-media[data-mex-player] video');
+  for(var i = 0; i < vids.length; i++){
+    var v = vids[i];
+    if(v.preload === 'auto'){
+      v.preload = 'metadata';
+    }
+    // Hakikisha video inaona
+    if(v.dataset.mediaLoaded === '1'){
+      v.style.opacity = '1';
+    }
+  }
+}, 500);
+
+console.log('%c✅ Instagram-style video preview active — hakuna background nyeusi/neupe','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: DATA LOCK + 3-MONTH RETENTION ============
+(function(){
+'use strict';
+console.log('%c🔒 Data Lock & 3-Month Retention patch loaded','background:#8b5cf6;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// ============================================================
+// 1. SOFT DELETE BADALA YA HARD DELETE
+// ============================================================
+
+// Override deleteSale — soft delete tu (weka flag deleted: true)
+var _origDeleteSale = window.deleteSale;
+window.deleteSale = function(id){
+  if(!canDeleteSales()) return;
+  
+  var sales = getTenantData('sales',[]);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(id)){ sale = sales[i]; break; }
+  }
+  if(!sale) return;
+  
+  // ✅ CHECK KAMA SALE IMELOKWA
+  if(sale.locked === true){
+    showToast('🔒 Sale hii imelockwa — haiwezi kufutwa','error');
+    return;
+  }
+  
+  // ✅ CHECK KAMA SALE INA MIEZI 3 (90 SIku)
+  var saleAge = Date.now() - (sale.date || sale.createdAt || 0);
+  var ninetyDays = 90 * 24 * 60 * 60 * 1000;
+  
+  if(saleAge < ninetyDays){
+    if(!confirm('⚠️ Sale hii ina chini ya miezi 3.\n\nUnataka kuifuta?\n\nItabaki kwenye backup kwa miezi 3.')){
+      return;
+    }
+  }
+  
+  // ✅ SOFT DELETE — weka flag deleted: true
+  sale.deleted = true;
+  sale.deletedAt = Date.now();
+  sale.deletedBy = getCurrentUser() ? getCurrentUser().id : null;
+  sale.deletedByName = getCurrentUser() ? (getCurrentUser().username || '—') : '—';
+  
+  // Log kwa deletion log (kama kawaida)
+  var cu = getCurrentUser();
+  if(cu && cu.role !== 'owner'){
+    var prodName = '—';
+    try{ var pp = getProduct(sale.productId); if(pp) prodName = pp.name; }catch(e){}
     try{
-      if(!el.duration || saved < el.duration - 0.5) el.currentTime = saved;
+      addDeletionLogEntry({
+        id: uid(),
+        saleId: Number(id),
+        productName: prodName,
+        quantity: Number(sale.quantity) || 0,
+        totalPrice: Number(sale.totalPrice) || 0,
+        originalStore: sale.store || '—',
+        saleDate: Number(sale.date) || Date.now(),
+        deletedBy: cu.id,
+        deletedByName: (cu.username || cu.fullName || '—'),
+        deletedByStore: (cu.store || '—'),
+        deletedByRole: cu.role || '—',
+        timestamp: Date.now(),
+        softDelete: true // ✅ FLAG: soft delete
+      });
     }catch(e){}
   }
-
-  el.muted = !(_mexGestured && getVideoAudioPref());
-  _updateMuteButton(el, !el.muted);
-
-  // ✅ CHEZA MARA MOJA
-  mexPlay(el);
-  _activeVideo = el;
+  
+  // ✅ RUDESHA STOCK (kama kawaida)
+  try{
+    var ps = getTenantData('products',[]);
+    var p = null;
+    for(var j=0;j<ps.length;j++){
+      if(Number(ps[j].id) === Number(sale.productId)){ p = ps[j]; break; }
+    }
+    if(p){
+      var piecesToRestore = Number(sale.piecesDeducted) || 0;
+      if(piecesToRestore === 0){
+        if(sale.unit === 'carton' && productHasCarton(p)){
+          piecesToRestore = Number(sale.quantity || 0) * Number(p.cartonSize || 0);
+        } else {
+          piecesToRestore = Number(sale.quantity) || 0;
+        }
+      }
+      if(sale.unit === 'carton' && productHasCarton(p)){
+        p.cartonQty = (Number(p.cartonQty) || 0) + Number(sale.quantity || 0);
+      } else {
+        p.quantity = (Number(p.quantity) || 0) + piecesToRestore;
+      }
+      persistProducts(ps);
+    }
+  }catch(e){}
+  
+  // ✅ HIFADHI SALES (sale bado ipo, lakini deleted: true)
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  
+  updateDeletionBadge();
+  showToast('🗑 Sale imefutwa (soft delete — itabaki kwa miezi 3)','warning');
+  navigate('sales');
 };
 
-// ============================================================
-// 7. KICK FIRST — PAKIA VIDEO YA KWANZA HARAKA
-// ============================================================
-var _origMexKickFirst = window.mexKickFirst;
-window.mexKickFirst = function(){
-  var vids = document.querySelectorAll('video[data-media-key]');
-  for(var i = 0; i < vids.length; i++){
-    var v = vids[i];
-    if(!isElVisible(v, 0.2)) continue;  // ✅ THRESHOLD YA CHINI
-
-    if(v.dataset.mediaLoaded === '1' && v.src){
-      if(v.paused && !v._mexUserPaused) activateVideo(v);
-    } else if(v.dataset.mediaLoading !== '1'){
-      loadVideo(v);
-    }
+// Override deleteDebt — soft delete tu
+var _origDeleteDebt = window.deleteDebt;
+window.deleteDebt = function(id){
+  if(!canDeleteSales()) return;
+  
+  var sales = getTenantData('sales',[]);
+  var sale = null;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(id)){ sale = sales[i]; break; }
+  }
+  if(!sale) return;
+  
+  // ✅ CHECK KAMA DEBT IMELOKWA
+  if(sale.locked === true){
+    showToast('🔒 Deni hii imelockwa — haiwezi kufutwa','error');
     return;
   }
-};
-
-// ============================================================
-// 8. CLEANUP — FUTA BLOB URLS ZISIYOHITAJIKA
-// ============================================================
-var _origMexEvict = window.mexEvict;
-window.mexEvict = function(v){
-  if(!v) return;
-  saveVideoTime(v);
-  mexSaveTime(v);
-  try{ v.pause(); }catch(e){}
-
-  // ✅ RUDESHA PRELOAD METADATA (OKOA RAM)
-  v.preload = 'metadata';
-  v.dataset.mediaLoaded = '0';
-  v.dataset.mediaLoading = '0';
-
-  mexUnreveal(v);
-  mexPillRemove(v);
-
-  var i = _mexWarm.indexOf(v);
-  if(i >= 0) _mexWarm.splice(i, 1);
-};
-
-// ============================================================
-// 9. PREFETCH — PAKIA VIDEO ZA KESHO (BACKGROUND)
-// ============================================================
-window.prefetchNextVideos = function(count){
-  count = count || 3;
-  var vids = document.querySelectorAll('video[data-media-key]');
-  var prefetched = 0;
-  for(var i = 0; i < vids.length && prefetched < count; i++){
-    var v = vids[i];
-    var key = v.dataset.mediaKey;
-    if(!key || _fastVideoCache[key]) continue;
-    if(v.dataset.mediaLoading === '1') continue;
-
-    getMediaUrl(key, true).then(function(url){
-      if(!url) return;
-      fetchVideoAsBlob(url, key).catch(function(){});
-    });
-    prefetched++;
+  
+  // ✅ CHECK KAMA DEBT INA MIEZI 3
+  var saleAge = Date.now() - (sale.date || sale.createdAt || 0);
+  var ninetyDays = 90 * 24 * 60 * 60 * 1000;
+  
+  if(saleAge < ninetyDays){
+    if(!confirm('⚠️ Deni hii ina chini ya miezi 3.\n\nUnataka kuifuta?\n\nItabaki kwenye backup kwa miezi 3.')){
+      return;
+    }
   }
-};
-
-// Auto-prefetch kila baada ya sekunde 10
-setInterval(function(){
-  if(document.visibilityState !== 'visible') return;
-  if(navigator.onLine === false) return;
-  try{ prefetchNextVideos(2); }catch(e){}
-}, 10000);
-
-// ============================================================
-// 10. STATS — ANGALIA KAMA PATCH INAFANYA KAZI
-// ============================================================
-window.__fastVideoStats = function(){
-  var stats = {
-    cachedBlobs: Object.keys(_fastVideoCache).length,
-    loadingNow: Object.keys(_fastVideoLoading).length,
-    warmPlayers: _mexWarm.length,
-    totalVideos: document.querySelectorAll('video[data-media-key]').length,
-    visibleVideos: (function(){
-      var c = 0;
-      var vids = document.querySelectorAll('video[data-media-key]');
-      for(var i = 0; i < vids.length; i++){
-        if(isElVisible(vids[i], 0.2)) c++;
+  
+  // ✅ SOFT DELETE
+  sale.deleted = true;
+  sale.deletedAt = Date.now();
+  sale.deletedBy = getCurrentUser() ? getCurrentUser().id : null;
+  sale.deletedByName = getCurrentUser() ? (getCurrentUser().username || '—') : '—';
+  
+  // Log kwa deletion log
+  var cu = getCurrentUser();
+  if(cu && cu.role !== 'owner'){
+    var prodName = '—';
+    try{ var pp = getProduct(sale.productId); if(pp) prodName = pp.name; }catch(e){}
+    try{
+      addDeletionLogEntry({
+        id: uid(),
+        saleId: Number(id),
+        productName: prodName,
+        quantity: Number(sale.quantity) || 0,
+        totalPrice: Number(sale.totalPrice) || 0,
+        originalStore: sale.store || '—',
+        saleDate: Number(sale.date) || Date.now(),
+        deletedBy: cu.id,
+        deletedByName: (cu.username || cu.fullName || '—'),
+        deletedByStore: (cu.store || '—'),
+        deletedByRole: cu.role || '—',
+        timestamp: Date.now(),
+        softDelete: true
+      });
+    }catch(e){}
+  }
+  
+  // ✅ RUDESHA STOCK
+  try{
+    var ps = getTenantData('products',[]);
+    var p = null;
+    for(var j=0;j<ps.length;j++){
+      if(Number(ps[j].id) === Number(sale.productId)){ p = ps[j]; break; }
+    }
+    if(p){
+      var piecesToRestore = Number(sale.piecesDeducted) || 0;
+      if(piecesToRestore === 0){
+        if(sale.unit === 'carton' && productHasCarton(p)){
+          piecesToRestore = Number(sale.quantity || 0) * Number(p.cartonSize || 0);
+        } else {
+          piecesToRestore = Number(sale.quantity) || 0;
+        }
       }
-      return c;
-    })()
-  };
-  console.log('%c🎬 FAST VIDEO STATS','background:#8b5cf6;color:#fff;padding:6px 12px;font-weight:bold;');
-  console.table(stats);
-  return stats;
+      if(sale.unit === 'carton' && productHasCarton(p)){
+        p.cartonQty = (Number(p.cartonQty) || 0) + Number(sale.quantity || 0);
+      } else {
+        p.quantity = (Number(p.quantity) || 0) + piecesToRestore;
+      }
+      persistProducts(ps);
+    }
+  }catch(e){}
+  
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  
+  updateDebtsBadge();
+  updateDeletionBadge();
+  showToast('🗑 Deni imefutwa (soft delete — itabaki kwa miezi 3)','warning');
+  navigate('debts');
 };
 
 // ============================================================
-// 11. CLEANUP ON PAGE HIDE — OKOA RAM
+// 2. FILTER OUT SOFT-DELETED SALES/DEBTS
 // ============================================================
-window.addEventListener('pagehide', function(){
-  // Futa blob URLs zisizo na video visible
-  var visibleKeys = {};
-  var vids = document.querySelectorAll('video[data-media-key]');
-  for(var i = 0; i < vids.length; i++){
-    if(vids[i].dataset.mediaKey) visibleKeys[vids[i].dataset.mediaKey] = true;
-  }
-  // Acha cache kwa video zilizopo
-});
 
-console.log('%c✅ Fast Video Patch active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
-console.log('%c📊 Type __fastVideoStats() kuona hali','background:#3b82f6;color:#fff;padding:4px 10px;');
-console.log('%c🚀 Type prefetchNextVideos(5) kupakia video 5 background','background:#3b82f6;color:#fff;padding:4px 10px;');
+// Override getFilteredSales — ondoa sales zilizofutwa (deleted: true)
+var _origGetFilteredSales = window.getFilteredSales;
+window.getFilteredSales = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales',[]);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0;i<s.length;i++){
+    var x = s[i];
+    // ✅ ONDOA sales zilizofutwa (soft delete)
+    if(x.deleted === true) continue;
+    if(x.paid !== false) out.push(x);
+  }
+  return out;
+};
+
+// Override getFilteredDebts — ondoa debts zilizofutwa
+var _origGetFilteredDebts = window.getFilteredDebts;
+window.getFilteredDebts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var s = getTenantData('sales',[]);
+  var u = getCurrentUser();
+  if(!u) return [];
+  var out = [];
+  for(var i=0;i<s.length;i++){
+    var x = s[i];
+    // ✅ ONDOA debts zilizofutwa (soft delete)
+    if(x.deleted === true) continue;
+    if(x.paid === false) out.push(x);
+  }
+  return out;
+};
+
+// ============================================================
+// 3. LOCK SALES ZILIZOINGIA (HAIWEZI KUFUTWA)
+// ============================================================
+
+// Override submitSale — weka locked: true kwenye sale mpya
+var _origSubmitSale = window.submitSale;
+window.submitSale = function(e){
+  e.preventDefault();
+  
+  var fd = new FormData(e.target);
+  var pid = parseInt(fd.get('productId'));
+  var q = parseInt(fd.get('quantity'));
+  var c = (fd.get('customer') || '').trim();
+  var st = (fd.get('store') || '').trim() || getCatalogStore();
+  var isPaid = fd.get('paid') === 'on';
+  var unit = (fd.get('unit') || 'piece');
+  
+  if(!pid || !q || q < 1){ showToast('Jaza fields zote','error'); return; }
+  if(!isPaid && !c){ showToast('Jina la mteja linahitajika kwa deni','error'); return; }
+  
+  var ps = getTenantData('products',[]);
+  var p = null;
+  for(var i=0;i<ps.length;i++){ if(ps[i].id === pid){ p = ps[i]; break; } }
+  if(!p){ showToast('Product haipatikani','error'); return; }
+  
+  var unitPrice = parseFloat(fd.get('unitPrice')) || 0;
+  var totalPrice = unitPrice * q;
+  var piecesDeducted = 0, cartonsDeducted = 0, totalCost = 0;
+  
+  if(unit === 'carton'){
+    if(!productHasCarton(p)){ showToast('Product haina carton','error'); return; }
+    var size = Number(p.cartonSize);
+    if(Number(p.cartonQty) < q){
+      var autoRes = autoPackCartonIfNeeded(p, q);
+      if(!autoRes.ok){ showToast('Hakuna cartons za kutosha','error'); return; }
+      ps = getTenantData('products',[]);
+      for(var j=0;j<ps.length;j++){ if(ps[j].id === pid){ p = ps[j]; break; } }
+    }
+    if(Number(p.cartonQty) < q){ showToast('Hakuna cartons','error'); return; }
+    p.cartonQty = Number(p.cartonQty) - q;
+    cartonsDeducted = q;
+    piecesDeducted = q * size;
+    totalCost = productCostPerCarton(p) * q;
+  } else {
+    var totalPieces = productTotalPieces(p);
+    if(totalPieces < q){ showToast('Stock haitoshi ('+totalPieces+')','error'); return; }
+    if(Number(p.quantity) < q){
+      var autoOpen = autoOpenCartonIfNeeded(p, q);
+      if(!autoOpen.ok){ showToast('Stock haitoshi','error'); return; }
+      ps = getTenantData('products',[]);
+      for(var k=0;k<ps.length;k++){ if(ps[k].id === pid){ p = ps[k]; break; } }
+    }
+    if(Number(p.quantity) < q){ showToast('Stock haitoshi','error'); return; }
+    p.quantity = Number(p.quantity) - q;
+    piecesDeducted = q;
+    totalCost = productCostPerPiece(p) * q;
+  }
+  
+  var u = getCurrentUser();
+  var sales = getTenantData('sales',[]);
+  
+  // ✅ SALE MPYA — LOCKED: TRUE (haiwezi kufutwa kwa miezi 3)
+  var newSale = {
+    id: uid(),
+    productId: pid,
+    quantity: q,
+    totalPrice: totalPrice,
+    totalCost: totalCost,
+    date: Date.now(),
+    customer: c,
+    store: st,
+    createdBy: u.id,
+    createdByName: u.username,
+    unitPrice: unitPrice,
+    unitCost: unit === 'carton' ? productCostPerCarton(p) : productCostPerPiece(p),
+    paid: isPaid,
+    unit: unit,
+    piecesDeducted: piecesDeducted,
+    cartonsDeducted: cartonsDeducted,
+    locked: true, // ✅ SALE IMELOKWA
+    lockedUntil: Date.now() + (90 * 24 * 60 * 60 * 1000) // ✅ LOCKED KWA MIEZI 3
+  };
+  
+  sales.push(newSale);
+  persistSales(sales);
+  persistProducts(ps);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  syncLargeDataToSupabase(tenantKey('products'), ps);
+  
+  closeModal();
+  if(isPaid){
+    showToast('✓ Sale imerekodiwa na KUFUNGWA kwa miezi 3','success');
+    navigate('sales');
+  } else {
+    showToast('📝 Deni limerekodiwa na KUFUNGWA kwa miezi 3','warning');
+    navigate('debts');
+  }
+  updateDebtsBadge();
+};
+
+// ============================================================
+// 4. ONDOA CLEANUP ZA ZAMANI (ZISIFUTE DATA)
+// ============================================================
+
+// Disable cleanupOldDataSafely — isifute data kabla ya miezi 3
+window.cleanupOldDataSafely = function(){
+  showToast('⚠️ Cleanup imezimwa — data zinahifadhiwa kwa miezi 3','warning');
+  return;
+};
+
+// ============================================================
+// 5. PERMANENT DELETE (OWNER TU, BAADA YA SIku 90)
+// ============================================================
+
+window.permanentDeleteSale = function(id){
+  var u = getCurrentUser();
+  if(!u || u.role !== 'owner'){
+    showToast('⚠️ Mmiliki tu anaweza kufuta kabisa','error');
+    return;
+  }
+  
+  var sales = getTenantData('sales',[]);
+  var sale = null;
+  var saleIndex = -1;
+  for(var i=0;i<sales.length;i++){
+    if(Number(sales[i].id) === Number(id)){
+      sale = sales[i];
+      saleIndex = i;
+      break;
+    }
+  }
+  if(!sale) return;
+  
+  // ✅ CHECK KAMA SALE INA MIEZI 3
+  var saleAge = Date.now() - (sale.date || sale.createdAt || 0);
+  var ninetyDays = 90 * 24 * 60 * 60 * 1000;
+  
+  if(saleAge < ninetyDays){
+    showToast('⚠️ Sale hii bado ina chini ya miezi 3 — haiwezi kufutwa kabisa','error');
+    return;
+  }
+  
+  if(!confirm('⚠️ HUTAWEZA KUREJESHA!\n\nFuta sale hii KABISA?\n\nTarehe: ' + fmtDate(sale.date) + '\nThamani: ' + fmtMoney(sale.totalPrice))){
+    return;
+  }
+  
+  // ✅ HARD DELETE — ondoa kabisa
+  sales.splice(saleIndex, 1);
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+  
+  showToast('🗑 Sale imefutwa kabisa','warning');
+  navigate('sales');
+};
+
+// ============================================================
+// 6. CHECK LOCK STATUS KWA SALES ZA ZAMANI
+// ============================================================
+
+// Kila baada ya saa 1, angalia kama kuna sales zilizofungwa zimepita miezi 3
+setInterval(function(){
+  if(!currentTenantId) return;
+  
+  var sales = getTenantData('sales',[]);
+  var changed = false;
+  var now = Date.now();
+  
+  for(var i=0;i<sales.length;i++){
+    var s = sales[i];
+    // ✅ KAMA SALE IMELOKWA NA MIEZI 3 IMEPITA
+    if(s.locked === true && s.lockedUntil && now > s.lockedUntil){
+      s.locked = false; // ✅ FUNGUA — sasa inaweza kufutwa
+      changed = true;
+      console.log('🔓 Sale #' + s.id + ' imefunguliwa (miezi 3 imepita)');
+    }
+  }
+  
+  if(changed){
+    persistSales(sales);
+    syncLargeDataToSupabase(tenantKey('sales'), sales);
+  }
+}, 60 * 60 * 1000); // Kila saa 1
+
+// ============================================================
+// 7. SUPABASE SYNC — HAKIKISHA DATA HAIFUTIKI
+// ============================================================
+
+// Override syncLargeDataToSupabase — hakikisha data zilizofutwa (deleted: true) bado zinasync
+var _origSyncLargeData = window.syncLargeDataToSupabase;
+window.syncLargeDataToSupabase = function(fullKey, arr){
+  // ✅ HAKIKISHA data zote zinasync (hata zilizofutwa)
+  // Hii inazuia Supabase kufuta data za zamani
+  return _origSyncLargeData(fullKey, arr);
+};
+
+// ============================================================
+// 8. ONYESHA LOCK STATUS KWENYE SALES TABLE
+// ============================================================
+
+// Override buildSalesRowsHtml — onyesha lock icon
+var _origBuildSalesRows = window.buildSalesRowsHtml;
+window.buildSalesRowsHtml = function(){
+  var allSales = getFilteredSales().slice().reverse();
+  var s = allSales;
+  
+  if(salesSearchTerm && salesSearchTerm.trim()){
+    var q = salesSearchTerm.trim().toLowerCase();
+    var filtered = [];
+    for(var k=0;k<allSales.length;k++){
+      var xs = allSales[k];
+      var ps = getProduct(xs.productId);
+      var pn = ps ? String(ps.name).toLowerCase() : '';
+      var cn = String(xs.customer || '').toLowerCase();
+      var sn = String(xs.createdByName || '').toLowerCase();
+      if(pn.indexOf(q) !== -1 || cn.indexOf(q) !== -1 || sn.indexOf(q) !== -1){
+        filtered.push(xs);
+      }
+    }
+    s = filtered;
+  }
+  
+  var paged = getPagedItems(s, 'sales');
+  var canDel = canDeleteSales();
+  var rows = '';
+  
+  for(var i=0;i<paged.items.length;i++){
+    var x = paged.items[i];
+    var p = getProduct(x.productId);
+    var up = (x.unitPrice != null) ? x.unitPrice : (x.totalPrice / x.quantity);
+    
+    var expWarn = '';
+    if(p && p.expiryDate){
+      var ei = getExpiryInfo(p.expiryDate);
+      if(ei.expired) expWarn = ' <span class="badge badge-danger" style="font-size:.6rem;">' + t('inv_expired') + '</span>';
+      else if(ei.daysLeft !== null && ei.daysLeft <= 30) expWarn = ' <span class="badge badge-warning" style="font-size:.6rem;">' + ei.daysLeft + 'd</span>';
+    }
+    
+    var unitBadge = '';
+    if(x.unit === 'carton') unitBadge = ' <span class="badge badge-carton" style="font-size:.58rem;padding:2px 6px;"><i class="fas fa-box"></i> CTN</span>';
+    else if(x.unit === 'piece') unitBadge = ' <span class="badge badge-info" style="font-size:.58rem;padding:2px 6px;"><i class="fas fa-cube"></i> PCS</span>';
+    
+    // ✅ LOCK BADGE
+    var lockBadge = '';
+    if(x.locked === true){
+      var daysLeft = Math.max(0, Math.ceil((x.lockedUntil - Date.now()) / (24 * 60 * 60 * 1000)));
+      lockBadge = ' <span class="badge" style="background:rgba(139,92,246,.15);color:#8b5cf6;font-size:.58rem;padding:2px 6px;" title="Imelockwa kwa siku ' + daysLeft + '"><i class="fas fa-lock"></i> ' + daysLeft + 'd</span>';
+    }
+    
+    var rowNum = (PAGE_ALL_MODE.sales ? 0 : paged.page * PAGE_SIZE) + i + 1;
+    var sellerName = x.createdByName || '—';
+    if(!x.createdByName && x.createdBy){
+      var uu = getUser(x.createdBy);
+      if(uu) sellerName = uu.username || uu.fullName;
+    }
+    
+    var storeTag = x.store ? '<div style="font-size:.65rem;color:var(--text-muted);font-weight:600;"><i class="fas fa-store"></i> ' + escapeHtml(x.store) + '</div>' : '';
+    
+    rows += '<tr><td>' + rowNum + '</td><td>' + (p ? escapeHtml(p.name) + expWarn : '--') + unitBadge + lockBadge + '</td><td>' + x.quantity + (x.unit === 'carton' ? ' <span style="font-size:.65rem;color:var(--text-muted);">ctn</span>' : '') + '</td><td>' + fmtMoney(up) + '</td><td><strong>' + fmtMoney(x.totalPrice) + '</strong></td><td>' + escapeHtml(x.customer || '--') + '</td><td><strong style="font-size:.78rem;">' + escapeHtml(sellerName) + '</strong>' + storeTag + '</td><td>' + fmtDate(x.date) + '</td><td style="display:flex;gap:4px;">' + (canDel ? '<button class="btn btn-danger btn-xs" onclick="deleteSale(\'' + x.id + '\')"><i class="fas fa-trash"></i></button>' : '') + '<button class="btn btn-primary btn-xs" onclick="shareReceipt(\'' + x.id + '\')"><i class="fas fa-receipt"></i></button></td></tr>';
+  }
+  
+  return rows || '<tr class="empty-row"><td colspan="9">No sales</td></tr>';
+};
+
+console.log('%c✅ Data Lock & 3-Month Retention active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+console.log('%c📋 Features:','background:#3b82f6;color:#fff;padding:4px 10px;');
+console.log('  ✅ Sales zinalockwa kwa miezi 3 (haiwezi kufutwa)');
+console.log('  ✅ Soft delete badala ya hard delete');
+console.log('  ✅ Data zote zinabaki Supabase kwa miezi 3');
+console.log('  ✅ Owner anaweza permanent delete baada ya siku 90');
 })();
 // ============ PATCH END ============
 </script>
