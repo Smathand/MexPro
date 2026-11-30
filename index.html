@@ -6729,6 +6729,249 @@ console.log('  ✅ Payment History — owner anaona malipo yote');
 console.log('  ✅ Deleted Debts — owner anaona debts zilizofutwa');
 })();
 // ============ PATCH v5 END ============
+// ============ 🚑 EMERGENCY FIX — BANDIKA KWENYE CONSOLE (F12) ============
+(function(){
+'use strict';
+console.log('%c🚑 EMERGENCY FIX STARTING...','background:#ef4444;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+
+// ============================================================
+// 1. SAFISHA BACKUP STORAGE (Futa backups za zamani)
+// ============================================================
+window.__clearBackupStorage = function(){
+  if(!currentTenantId){alert('❌ Login kwanza!');return;}
+  var key = 'mex_patch_backup_' + currentTenantId;
+  var before = localStorage.getItem(key);
+  var beforeSize = before ? (before.length / 1024).toFixed(1) : 0;
+  localStorage.removeItem(key);
+  console.log('%c✅ Backup storage imesafishwa!','background:#10b981;color:#fff;padding:4px 10px;');
+  console.log('Ukubwa ulioondolewa: ' + beforeSize + ' KB');
+  alert('✅ Backup storage imesafishwa!\nUkubwa ulioondolewa: ' + beforeSize + ' KB');
+};
+
+// ============================================================
+// 2. REKODI YA DATA ZA SASA (kabla ya kufanya chochote)
+// ============================================================
+window.__showDataStatus = function(){
+  if(!currentTenantId){alert('❌ Login kwanza!');return;}
+  console.log('%c📊 DATA STATUS — ' + currentTenantId,'background:#3b82f6;color:#fff;padding:6px 12px;font-weight:bold;');
+  var keys = ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+  var total = 0;
+  keys.forEach(function(k){
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    var count = (_largeDataCache[fullKey] || []).length;
+    total += count;
+    console.log('  ' + k + ': ' + count + ' records');
+  });
+  console.log('%c  TOTAL: ' + total + ' records','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+  
+  // Angalia backup storage
+  var backupKey = 'mex_patch_backup_' + currentTenantId;
+  var backupData = localStorage.getItem(backupKey);
+  var backupSize = backupData ? (backupData.length / 1024).toFixed(1) : 0;
+  console.log('  Backup storage: ' + backupSize + ' KB');
+  
+  // Angalia localStorage yote
+  var totalLS = 0;
+  for(var i=0;i<localStorage.length;i++){
+    var k2 = localStorage.key(i);
+    if(k2 && k2.indexOf('sb_tenant_' + currentTenantId) === 0){
+      totalLS += (localStorage.getItem(k2) || '').length;
+    }
+  }
+  console.log('  Total localStorage (tenant): ' + (totalLS/1024).toFixed(1) + ' KB');
+  
+  return total;
+};
+
+// ============================================================
+// 3. FORCE UPLOAD — Sukuma data zote local → Supabase
+// ============================================================
+window.__forceUploadToSupabase = async function(){
+  if(!currentTenantId || !supabaseClient){alert('❌ Login kwanza!');return;}
+  console.log('%c📤 FORCE UPLOAD TO SUPABASE...','background:#8b5cf6;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+  
+  var keys = ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+  var uploaded = 0;
+  var errors = [];
+  
+  for(var i=0;i<keys.length;i++){
+    var k = keys[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    var data = _largeDataCache[fullKey] || [];
+    if(!data.length){
+      console.log('  ⚠️ ' + k + ': hakuna data');
+      continue;
+    }
+    try{
+      console.log('  📤 ' + k + ': ' + data.length + ' records...');
+      // Futa data za zamani kwenye table kwanza (optional — kama unataka clean slate)
+      // Kisha upsert mpya
+      var result = await syncLargeDataToSupabase(fullKey, data);
+      uploaded += data.length;
+      console.log('  ✅ ' + k + ': imefanikiwa');
+    }catch(e){
+      errors.push(k + ': ' + e.message);
+      console.error('  ❌ ' + k + ': ' + e.message);
+    }
+  }
+  
+  // Subiri sync ikamilike
+  await new Promise(r => setTimeout(r, 3000));
+  
+  console.log('%c✅ UPLOAD COMPLETE!','background:#10b981;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+  console.log('  Records zilizouploadwa: ' + uploaded);
+  if(errors.length){
+    console.log('  Errors: ' + errors.join(', '));
+  }
+  alert('✅ UPLOAD IMEFANIKIWA!\n\nRecords: ' + uploaded + '\nErrors: ' + errors.length + '\n\nData zako sasa ziko kwenye Supabase salama.');
+};
+
+// ============================================================
+// 4. FULL RECOVERY — Rudisha data zote kutoka Supabase
+// ============================================================
+window.__fullRecovery = async function(){
+  if(!currentTenantId || !supabaseClient){alert('❌ Login kwanza!');return;}
+  if(!confirm('⚠️ Hii ITABADILISHA data yako ya sasa na data kutoka Supabase.\n\nEndelea?'))return;
+  
+  console.log('%c🔄 FULL RECOVERY FROM SUPABASE...','background:#f59e0b;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+  
+  var keys = ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+  var recovered = 0;
+  
+  for(var i=0;i<keys.length;i++){
+    var k = keys[i];
+    var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+    var table = 'mex_' + k;
+    var localCount = (_largeDataCache[fullKey] || []).length;
+    
+    try{
+      // Vuta data zote kutoka Supabase table
+      var allRows = [];
+      var offset = 0;
+      while(true){
+        var res = await supabaseClient.from(table)
+          .select('data')
+          .eq('tenant_id', currentTenantId)
+          .order('id', {ascending: true})
+          .range(offset, offset + 999);
+        if(res.error) break;
+        var rows = (res.data || []).map(function(r){return r.data;}).filter(Boolean);
+        allRows = allRows.concat(rows);
+        if(rows.length < 1000) break;
+        offset += 1000;
+        if(offset > 100000) break;
+      }
+      
+      // Pia angalia KV blob
+      try{
+        var blobKey = 'sb_tenant_' + currentTenantId + '_' + k + '__blob';
+        var blobRes = await supabaseClient.from('mex_kv_store').select('value').eq('key', blobKey).maybeSingle();
+        if(blobRes.data && Array.isArray(blobRes.data.value) && blobRes.data.value.length > allRows.length){
+          allRows = blobRes.data.value;
+        }
+      }catch(e){}
+      
+      console.log('  ' + k + ': local=' + localCount + ' cloud=' + allRows.length);
+      
+      // Chagua bora (zaidi)
+      if(allRows.length > localCount){
+        _largeDataCache[fullKey] = allRows;
+        try{await dbSet(STORES.json, 'lg_' + fullKey, allRows);}catch(e){}
+        recovered += allRows.length;
+        console.log('  ✅ ' + k + ': imerejeshwa (' + allRows.length + ' records)');
+      } else if(localCount > 0){
+        // Local ina zaidi — push kwenda cloud
+        console.log('  ⚠️ Local ina zaidi — pushing to cloud...');
+        syncLargeDataToSupabase(fullKey, _largeDataCache[fullKey]);
+        recovered += localCount;
+      }
+    }catch(e){
+      console.error('  ❌ ' + k + ': ' + e.message);
+    }
+  }
+  
+  softRefreshCurrentView(true);
+  updateLowStockBadge();
+  updateDebtsBadge();
+  updateDeletionBadge();
+  updateRestockedBadge();
+  
+  console.log('%c✅ RECOVERY COMPLETE! ' + recovered + ' records','background:#10b981;color:#fff;padding:8px;font-size:14px;font-weight:bold;');
+  alert('✅ RECOVERY IMEFANIKIWA!\n\nRecords zilizorejeshwa: ' + recovered + '\n\nRefresh page sasa (F5).');
+};
+
+// ============================================================
+// 5. REKEBISHA PATCH — Punguza backups, zuia data kupotea
+// ============================================================
+window.__fixBackupSystem = function(){
+  // Punguza backups kutoka 10 hadi 3 tu
+  if(typeof PATCH_MAX_BACKUPS !== 'undefined'){
+    PATCH_MAX_BACKUPS = 3;
+  }
+  
+  // Override setLargeData — zuia data kupotea
+  var _origSetLargeData = window.setLargeData;
+  window.setLargeData = function(fullKey, val){
+    var existing = _largeDataCache[fullKey] || [];
+    var incoming = val || [];
+    
+    // ⚠️ BALINGA: Kama incoming ni 0 lakini existing ina data, kataa!
+    if(incoming.length === 0 && existing.length > 0){
+      console.warn('%c🛑 BLOCKED: setLargeData inajaribu kufuta ' + existing.length + ' records!','background:#ef4444;color:#fff;padding:4px 8px;');
+      return {ok:false, blocked:true};
+    }
+    
+    // ⚠️ Kama incoming ni ndogo sana kuliko existing (>50% loss), kataa!
+    if(existing.length > 10 && incoming.length < existing.length * 0.5){
+      console.warn('%c🛑 BLOCKED: Data loss ya ' + (existing.length - incoming.length) + ' records!','background:#ef4444;color:#fff;padding:4px 8px;');
+      return {ok:false, blocked:true};
+    }
+    
+    return _origSetLargeData(fullKey, val);
+  };
+  
+  // Override resetAllAppState — fanya backup kabla ya kufuta
+  var _origReset = window.resetAllAppState;
+  window.resetAllAppState = function(){
+    if(currentTenantId){
+      try{
+        // Hifadhi data muhimu kwenye IndexedDB kabla ya reset
+        var keys = ['sales','products','expenses'];
+        keys.forEach(function(k){
+          var fullKey = 'sb_tenant_' + currentTenantId + '_' + k;
+          var data = _largeDataCache[fullKey] || [];
+          if(data.length > 0){
+            try{dbSet(STORES.json, 'safety_' + fullKey, data).catch(function(){});}catch(e){}
+          }
+        });
+      }catch(e){}
+    }
+    _origReset();
+  };
+  
+  console.log('%c✅ Backup system imerekebishwa!','background:#10b981;color:#fff;padding:4px 10px;');
+};
+
+// ============================================================
+// 6. AUTO-RUN — Fanya yote moja kwa moja
+// ============================================================
+console.log('%c📋 AMR ZA KUTUMIA (Console):','background:#3b82f6;color:#fff;padding:6px 12px;font-weight:bold;');
+console.log('  1. __showDataStatus()          — Angalia data zako');
+console.log('  2. __clearBackupStorage()      — Safisha backup storage');
+console.log('  3. __forceUploadToSupabase()   — Sukuma data zote cloud');
+console.log('  4. __fullRecovery()            — Rudisha data kutoka cloud');
+console.log('  5. __fixBackupSystem()         — Rekebisha patch');
+console.log('');
+console.log('%c🎯 HATUA ZA KUFUATA:','background:#10b981;color:#fff;padding:6px 12px;font-weight:bold;');
+console.log('  Step 1: __showDataStatus()');
+console.log('  Step 2: __clearBackupStorage()');
+console.log('  Step 3: __fixBackupSystem()');
+console.log('  Step 4: __forceUploadToSupabase()');
+console.log('  Step 5: Refresh page (F5)');
+console.log('  Step 6: __showDataStatus() tena kuhakikisha');
+
+})();
+// ============ END EMERGENCY FIX ============
 </script>
 </body>
 </html>
