@@ -9385,6 +9385,726 @@ console.log('  __checkSales()      — Angalia hali ya sales');
 console.log('  __forceShowSales()  — Force refresh sales view');
 })();
 // ============ PATCH END ============
+// ============ PATCH: SALES + INVENTORY MPYA JUU ============
+(function(){
+'use strict';
+console.log('%c📊 Sales + Inventory: mpya juu','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+
+// 1. REKEBISHA buildSalesRowsHtml — mpya juu (sort by date desc)
+var _origBuildSalesRows = window.buildSalesRowsHtml;
+window.buildSalesRowsHtml = function(){
+  var allSales = getFilteredSales().slice();
+  
+  // ✅ SORT: mpya juu (date kubwa kwanza)
+  allSales.sort(function(a, b){
+    var da = Number(a.date || a.createdAt || 0);
+    var db = Number(b.date || b.createdAt || 0);
+    if(db !== da) return db - da;
+    // Kama date sawa, tumia id (mpya zaidi juu)
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+  
+  var s = allSales;
+  if(salesSearchTerm && salesSearchTerm.trim()){
+    var q = salesSearchTerm.trim().toLowerCase();
+    var filtered = [];
+    for(var k = 0; k < allSales.length; k++){
+      var xs = allSales[k];
+      var ps = getProduct(xs.productId);
+      var pn = ps ? String(ps.name).toLowerCase() : '';
+      var cn = String(xs.customer || '').toLowerCase();
+      var sn = String(xs.createdByName || '').toLowerCase();
+      if(pn.indexOf(q) !== -1 || cn.indexOf(q) !== -1 || sn.indexOf(q) !== -1){
+        filtered.push(xs);
+      }
+    }
+    s = filtered;
+  }
+  
+  var paged = getPagedItems(s, 'sales');
+  var canDel = canDeleteSales();
+  var rows = '';
+  
+  for(var i = 0; i < paged.items.length; i++){
+    var x = paged.items[i];
+    var p = getProduct(x.productId);
+    var up = (x.unitPrice != null) ? x.unitPrice : (x.totalPrice / x.quantity);
+    
+    var expWarn = '';
+    if(p && p.expiryDate){
+      var ei = getExpiryInfo(p.expiryDate);
+      if(ei.expired) expWarn = ' <span class="badge badge-danger" style="font-size:.6rem;">' + t('inv_expired') + '</span>';
+      else if(ei.daysLeft !== null && ei.daysLeft <= 30) expWarn = ' <span class="badge badge-warning" style="font-size:.6rem;">' + ei.daysLeft + 'd</span>';
+    }
+    
+    var unitBadge = '';
+    if(x.unit === 'carton') unitBadge = ' <span class="badge badge-carton" style="font-size:.58rem;padding:2px 6px;"><i class="fas fa-box"></i> CTN</span>';
+    else if(x.unit === 'piece') unitBadge = ' <span class="badge badge-info" style="font-size:.58rem;padding:2px 6px;"><i class="fas fa-cube"></i> PCS</span>';
+    
+    var rowNum = (PAGE_ALL_MODE.sales ? 0 : paged.page * PAGE_SIZE) + i + 1;
+    var sellerName = x.createdByName || '—';
+    if(!x.createdByName && x.createdBy){
+      var uu = getUser(x.createdBy);
+      if(uu) sellerName = uu.username || uu.fullName;
+    }
+    
+    var storeTag = x.store ? '<div style="font-size:.65rem;color:var(--text-muted);font-weight:600;"><i class="fas fa-store"></i> ' + escapeHtml(x.store) + '</div>' : '';
+    
+    rows += '<tr><td>' + rowNum + '</td><td>' + (p ? escapeHtml(p.name) + expWarn : '--') + unitBadge + '</td><td>' + x.quantity + (x.unit === 'carton' ? ' <span style="font-size:.65rem;color:var(--text-muted);">ctn</span>' : '') + '</td><td>' + fmtMoney(up) + '</td><td><strong>' + fmtMoney(x.totalPrice) + '</strong></td><td>' + escapeHtml(x.customer || '--') + '</td><td><strong style="font-size:.78rem;">' + escapeHtml(sellerName) + '</strong>' + storeTag + '</td><td>' + fmtDate(x.date) + '</td><td style="display:flex;gap:4px;">' + (canDel ? '<button class="btn btn-danger btn-xs" onclick="deleteSale(\'' + x.id + '\')"><i class="fas fa-trash"></i></button>' : '') + '<button class="btn btn-primary btn-xs" onclick="shareReceipt(\'' + x.id + '\')"><i class="fas fa-receipt"></i></button></td></tr>';
+  }
+  
+  return rows || '<tr class="empty-row"><td colspan="9">No sales</td></tr>';
+};
+
+// 2. REKEBISHA buildInventoryRowsHtml — mpya juu (sort by createdAt desc)
+var _origBuildInventoryRows = window.buildInventoryRowsHtml;
+window.buildInventoryRowsHtml = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  
+  // ✅ SORT: mpya juu (createdAt kubwa kwanza, au id kama fallback)
+  var p = getFilteredProducts().slice().sort(function(a, b){
+    var ca = Number(a.createdAt || a.id || 0);
+    var cb = Number(b.createdAt || b.id || 0);
+    if(cb !== ca) return cb - ca;
+    return (a.name || '').localeCompare(b.name || '');
+  });
+  
+  var ce = canManageInventory();
+  var cd = canDeleteInventory();
+  
+  if(inventorySearchTerm && inventorySearchTerm.trim()){
+    var q = inventorySearchTerm.trim().toLowerCase();
+    var filtered = [];
+    for(var f = 0; f < p.length; f++){
+      var xp = p[f];
+      if(String(xp.name || '').toLowerCase().indexOf(q) !== -1 ||
+         String(xp.barcode || '').toLowerCase().indexOf(q) !== -1 ||
+         String(xp.category || '').toLowerCase().indexOf(q) !== -1 ||
+         String(xp.store || '').toLowerCase().indexOf(q) !== -1){
+        filtered.push(xp);
+      }
+    }
+    p = filtered;
+  }
+  
+  var paged = getPagedItems(p, 'inventory');
+  var rows = '';
+  
+  for(var j = 0; j < paged.items.length; j++){
+    var x = paged.items[j];
+    var totalPieces = productTotalPieces(x);
+    var dot = '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + (totalPieces <= 0 ? 'var(--accent-danger)' : totalPieces <= LOW_STOCK_THRESHOLD ? 'var(--accent-3)' : 'var(--accent-4)') + ';"></span>';
+    var expInfo = getExpiryInfo(x.expiryDate);
+    var expiryHtml = expInfo.badge ? '<span class="badge badge-danger" style="font-size:.66rem;font-weight:800;">' + expInfo.label + '</span>' : '<span style="color:' + expInfo.color + ';font-weight:600;font-size:.78rem;">' + escapeHtml(expInfo.label) + '</span>';
+    var barcodeHtml = x.barcode ? '<div style="font-size:.68rem;color:var(--text-muted);font-family:monospace;margin-top:2px;"><i class="fas fa-barcode"></i> ' + escapeHtml(x.barcode) + '</div>' : (ce ? '<div style="font-size:.68rem;color:var(--accent-3);font-weight:700;margin-top:3px;cursor:pointer;" onclick="quickAddBarcode(\'' + x.id + '\')"><i class="fas fa-plus-circle"></i> ' + t('inv_add_barcode') + '</div>' : '<div style="font-size:.68rem;color:var(--text-muted);margin-top:2px;">—</div>');
+    var stockHtml = '<div class="inv-stock-cell"><div class="isc-main">' + totalPieces + '</div>';
+    if(productHasCarton(x)){
+      stockHtml += '<div class="isc-sub"><i class="fas fa-box"></i> ' + Number(x.cartonQty || 0) + ' ctn × ' + Number(x.cartonSize || 0) + '</div>';
+      stockHtml += '<div class="isc-sub"><i class="fas fa-cube"></i> ' + Number(x.quantity || 0) + ' pcs</div>';
+    }
+    stockHtml += '</div>';
+    var acts = [];
+    if(ce) acts.push('<button class="btn btn-primary btn-xs" data-inv-edit="1" onclick="openEditProductModal(\'' + x.id + '\')" title="Edit"><i class="fas fa-edit"></i></button>');
+    if(ce) acts.push('<button class="btn btn-success btn-xs" data-inv-edit="1" onclick="adjustStock(\'' + x.id + '\')" title="Adjust">+</button>');
+    if(productHasCarton(x) && ce){
+      acts.push('<button class="btn btn-xs" onclick="var r=openCartonForProduct(\'' + x.id + '\',1);if(r.ok){showToast(\'📦 Carton opened\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Open Carton" style="background:var(--carton-ink)!important;color:#fff!important;"><i class="fas fa-box-open"></i></button>');
+      acts.push('<button class="btn btn-xs" onclick="var r=packCartonForProduct(\'' + x.id + '\',1);if(r.ok){showToast(\'📦 Carton packed\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Pack Carton" style="background:#6366f1!important;color:#fff!important;"><i class="fas fa-box"></i></button>');
+    }
+    if(cd) acts.push('<button class="btn btn-danger btn-xs" onclick="deleteProduct(\'' + x.id + '\')" title="Delete">×</button>');
+    var actionsHtml = acts.length ? acts.join(' ') : '<span class="text-muted text-sm">View</span>';
+    rows += '<tr><td>' + (x.image ? '<img class="inv-thumb" src="' + x.image + '" alt="" loading="lazy" decoding="async"/>' : '<div class="inv-thumb-empty"><i class="fas fa-box"></i></div>') + '</td><td><strong>' + escapeHtml(x.name) + '</strong>' + barcodeHtml + '</td><td><span class="badge badge-info" style="font-size:.68rem;">' + escapeHtml(x.store || '--') + '</span></td><td>' + escapeHtml(x.category || 'General') + '</td><td>' + fmtMoney(x.price) + (productHasCarton(x) ? '<div style="font-size:.66rem;color:var(--carton-ink);font-weight:700;margin-top:2px;"><i class="fas fa-box"></i> ' + fmtMoney(x.cartonPrice || 0) + '/ctn</div>' : '') + '</td><td>' + fmtMoney(x.cost) + '</td><td>' + stockHtml + '</td><td>' + expiryHtml + '</td><td>' + dot + '</td><td>' + actionsHtml + '</td></tr>';
+  }
+  
+  return rows || '<tr class="empty-row"><td colspan="10">' + (inventorySearchTerm ? 'No products match "' + escapeHtml(inventorySearchTerm) + '"' : 'No products') + '</td></tr>';
+};
+
+// 3. Hakikisha bidhaa mpya zina createdAt timestamp
+var _origSubmitProduct = window.submitProduct;
+window.submitProduct = function(e){
+  var result = _origSubmitProduct(e);
+  // Ongeza createdAt kwenye product ya mwisho iliyowekwa
+  try{
+    var ps = getTenantData('products', []);
+    var last = ps[ps.length - 1];
+    if(last && !last.createdAt){
+      last.createdAt = Date.now();
+      persistProducts(ps);
+    }
+  }catch(e){}
+  return result;
+};
+
+// 4. Auto-fix: Ongeza createdAt kwenye bidhaa zote zilizopo
+setTimeout(function(){
+  if(!currentTenantId) return;
+  var ps = getTenantData('products', []);
+  var changed = false;
+  for(var i = 0; i < ps.length; i++){
+    if(!ps[i].createdAt){
+      ps[i].createdAt = Number(ps[i].id) || (Date.now() - i * 1000);
+      changed = true;
+    }
+  }
+  if(changed){
+    persistProducts(ps);
+    console.log('%c✅ createdAt imeongezwa kwenye bidhaa zote','background:#10b981;color:#fff;padding:2px 8px;');
+  }
+}, 2000);
+
+console.log('%c✅ Sales + Inventory: mpya juu active!','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: LATEST SALES & INVENTORY ON TOP (FINAL) ============
+(function(){
+'use strict';
+
+/* ---------- INVENTORY: rekebisha createdAt iwe na kipimo kimoja (id) ---------- */
+function normalizeProductOrder(){
+  try{
+    var ps = getTenantData('products', []);
+    if(!Array.isArray(ps) || !ps.length) return;
+    var changed = false;
+    for(var i = 0; i < ps.length; i++){
+      var id = Number(ps[i] && ps[i].id) || 0;
+      if(id && ps[i].createdAt !== id){
+        ps[i].createdAt = id;   // id ya uid() ina muda ndani yake, kwa hiyo mpya = kubwa zaidi
+        changed = true;
+      }
+    }
+    if(changed){
+      persistProducts(ps);
+      syncLargeDataToSupabase(tenantKey('products'), ps);
+    }
+  }catch(e){ console.warn('[LatestTop] normalize failed', e); }
+}
+
+var _prevBuildInventoryRows = window.buildInventoryRowsHtml;
+window.buildInventoryRowsHtml = function(){
+  normalizeProductOrder();            // hakikisha mpya ziko juu kila render
+  return _prevBuildInventoryRows();   // inapanga createdAt desc (mpya juu)
+};
+
+/* ---------- SALES: panga mpya juu kila mahali ---------- */
+var _prevGetFilteredSales = window.getFilteredSales;
+window.getFilteredSales = function(){
+  var out = _prevGetFilteredSales().slice();
+  out.sort(function(a, b){
+    var da = Number(a.date || 0), db = Number(b.date || 0);
+    if(db !== da) return db - da;
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+  return out;
+};
+
+/* ---------- Refresh ili ionekane mara moja ---------- */
+setTimeout(function(){
+  try{
+    if(currentTenantId){
+      normalizeProductOrder();
+      softRefreshCurrentView(true);
+    }
+  }catch(e){}
+}, 1200);
+
+console.log('%c✅ Latest on top: Sales + Inventory','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: DEBTORS GROUPED BY CUSTOMER + PAY ALL ============
+(function(){
+'use strict';
+
+function dbal(x){ return Math.max(0, Number(x.totalPrice||0) - Number(x.amountPaid||0)); }
+function custName(x){ return String(x.customer||'').trim() || 'Unknown'; }
+function custKey(x){ return custName(x).toLowerCase(); }
+
+/* 1. Orodha ya madeni halisi tu (hayajalipwa, hayajafutwa) */
+window.getFilteredDebts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  if(!getCurrentUser()) return [];
+  var s = getTenantData('sales', []), out = [];
+  for(var i=0;i<s.length;i++){
+    var x = s[i];
+    if(!x || x.deleted === true) continue;
+    if(x.paid !== false) continue;
+    if(dbal(x) <= 0.01 && Number(x.totalPrice) > 0) continue;
+    out.push(x);
+  }
+  return out;
+};
+
+/* 2. Kundi madeni kwa mteja */
+function groupDebts(){
+  var map = {}, list = getFilteredDebts();
+  for(var i=0;i<list.length;i++){
+    var x = list[i], k = custKey(x);
+    if(!map[k]) map[k] = {key:k, name:custName(x), phone:'', items:[], total:0, paid:0, balance:0, last:0};
+    var g = map[k];
+    g.items.push(x);
+    g.total += Number(x.totalPrice||0);
+    g.paid += Number(x.amountPaid||0);
+    g.balance += dbal(x);
+    if(!g.phone && x.debtorPhone) g.phone = x.debtorPhone;
+    if((x.date||0) > g.last) g.last = x.date||0;
+  }
+  var arr = Object.keys(map).map(function(k){ return map[k]; });
+  arr.sort(function(a,b){ return b.last - a.last; });
+  return arr;
+}
+
+/* 3. View ya Debts (mteja mmoja = mstari mmoja) */
+views.debts = function(){
+  if(isSuperAdmin || isMexEmployee) return '';
+  var groups = groupDebts();
+  var canPay = hasPerm('sales_create');
+  var totalBal = 0, withPhone = 0, rows = '';
+  groups.forEach(function(g, idx){
+    totalBal += g.balance;
+    if(g.phone) withPhone++;
+    var ek = encArg(g.key);
+    var pct = g.total > 0 ? Math.min(100, (g.paid/g.total)*100) : 0;
+    var phoneHtml = '';
+    if(g.phone){
+      var cp = String(g.phone).replace(/[^\d+]/g,''), wa = cp.replace(/^\+/,'');
+      if(wa.indexOf('0')===0) wa = '255' + wa.substring(1);
+      phoneHtml = '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">'
+        + '<a href="tel:'+cp+'" class="btn btn-xs" style="background:#3b82f6!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;"><i class="fas fa-phone"></i> '+escapeHtml(g.phone)+'</a>'
+        + '<a href="https://wa.me/'+wa+'" target="_blank" class="btn btn-xs" style="background:#25D366!important;color:#fff!important;padding:3px 8px!important;font-size:.68rem!important;"><i class="fab fa-whatsapp"></i> WA</a></div>';
+    }
+    rows += '<tr>'
+      + '<td>'+(idx+1)+'</td>'
+      + '<td><strong>'+escapeHtml(g.name)+'</strong>'+phoneHtml+'</td>'
+      + '<td><span class="badge badge-info">'+g.items.length+' deni</span></td>'
+      + '<td>'+fmtMoney(g.total)+'</td>'
+      + '<td><div style="color:var(--accent-4);font-weight:700;font-size:.82rem;">'+fmtMoney(g.paid)+'</div>'
+      + '<div style="background:var(--input-bg);height:4px;border-radius:2px;overflow:hidden;width:80px;margin-top:3px;"><div style="background:var(--accent-4);height:100%;width:'+pct+'%;"></div></div></td>'
+      + '<td><strong style="color:var(--accent-danger);">'+fmtMoney(g.balance)+'</strong></td>'
+      + '<td>'+fmtDate(g.last)+'</td>'
+      + '<td style="display:flex;gap:4px;flex-wrap:wrap;">'
+      + (canPay ? '<button class="btn btn-success btn-xs" onclick="payCustomerDebt(\''+ek+'\')"><i class="fas fa-money-bill-wave"></i> Lipa</button>' : '')
+      + '<button class="btn btn-secondary btn-xs" onclick="showCustomerDebts(\''+ek+'\')"><i class="fas fa-list"></i></button>'
+      + '</td></tr>';
+  });
+  return '<div class="section-header"><h2><i class="fas fa-hand-holding-usd" style="color:var(--accent-danger);"></i> '+t('debts_title')+'<span class="record-badge">'+groups.length+'</span></h2>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-whatsapp btn-icon" onclick="openSendReportModal(\'debts\')"><i class="fab fa-whatsapp"></i> Send Report</button></div></div>'
+    + '<div class="stats-grid">'
+    + '<div class="stat-card"><div class="stat-label">'+t('dash_total_debts')+'</div><div class="stat-value red">'+fmtMoney(totalBal)+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">Wanaodaiwa</div><div class="stat-value primary">'+groups.length+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">Wenye Namba</div><div class="stat-value primary-light">'+withPhone+'</div></div></div>'
+    + '<div class="card"><div class="card-body"><div class="table-wrap"><table><thead><tr><th>#</th><th>Mteja</th><th>Madeni</th><th>Jumla</th><th>Amelipa</th><th>Salio</th><th>Tarehe</th><th></th></tr></thead><tbody>'
+    + (rows || '<tr class="empty-row"><td colspan="8">Hakuna wanaodaiwa</td></tr>')
+    + '</tbody></table></div></div></div>';
+};
+
+function findGroup(key){
+  var gs = groupDebts();
+  for(var i=0;i<gs.length;i++) if(gs[i].key === key) return gs[i];
+  return null;
+}
+function openBox(html, maxW){
+  var ov = document.getElementById('modalOverlay'), bx = document.getElementById('modalBox');
+  bx.style.padding=''; bx.style.overflow=''; bx.style.borderRadius=''; bx.style.maxWidth = maxW || '';
+  bx.innerHTML = html;
+  ov.classList.add('show'); document.body.classList.add('modal-open');
+}
+
+/* 4. Dirisha la kulipa (deni lote la mteja) */
+window.payCustomerDebt = function(enc){
+  if(!hasPerm('sales_create')){ showToast('⚠ Permission denied','error'); return; }
+  var key = safeDecode(enc), g = findGroup(key);
+  if(!g){ showToast('Mteja hana deni','info'); return; }
+  openBox(
+    '<h3><i class="fas fa-money-bill-wave" style="color:var(--accent-4);"></i> Lipa Deni — '+escapeHtml(g.name)+'</h3>'
+    + '<div style="background:var(--input-bg);border-radius:12px;padding:14px 16px;margin-bottom:14px;">'
+    + '<div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="text-muted">Madeni:</span><strong>'+g.items.length+'</strong></div>'
+    + '<div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="text-muted">Jumla:</span><strong>'+fmtMoney(g.total)+'</strong></div>'
+    + '<div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span class="text-muted">Amelipa:</span><strong style="color:var(--accent-4);">'+fmtMoney(g.paid)+'</strong></div>'
+    + '<div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px dashed var(--border-color);"><span style="color:var(--accent-danger);font-weight:700;">Salio:</span><strong style="color:var(--accent-danger);font-size:1.05rem;">'+fmtMoney(g.balance)+'</strong></div></div>'
+    + '<form onsubmit="submitCustomerPayment(event,\''+encArg(key)+'\')">'
+    + '<div class="form-group"><label>Kiasi cha Kulipa (TSh) *</label><input type="number" name="amount" min="1" max="'+g.balance+'" step="any" value="'+g.balance+'" required autofocus/>'
+    + '<div class="text-muted text-sm" style="margin-top:4px;">Lipa salio lote ili jina litoke. Malipo yanaanza na deni la zamani zaidi.</div></div>'
+    + '<div class="form-group"><label>Njia ya Malipo (hiari)</label><input type="text" name="method" placeholder="Cash, M-Pesa, Tigo Pesa..."/></div>'
+    + '<div class="form-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">'+t('btn_cancel')+'</button>'
+    + '<button type="submit" class="btn btn-success"><i class="fas fa-check"></i> Lipa Sasa</button></div></form>', '480px');
+};
+
+window.submitCustomerPayment = function(e, enc){
+  e.preventDefault();
+  var key = safeDecode(enc);
+  var fd = new FormData(e.target);
+  var amount = Number(fd.get('amount')), method = String(fd.get('method')||'').trim() || 'Cash';
+  var sales = getTenantData('sales', []);
+  var items = [];
+  for(var i=0;i<sales.length;i++){
+    var x = sales[i];
+    if(x && x.paid === false && x.deleted !== true && custKey(x) === key && dbal(x) > 0.01) items.push(x);
+  }
+  if(!items.length){ showToast('Mteja hana deni','info'); closeModal(); navigate('debts'); return; }
+  var balance = items.reduce(function(s,x){ return s + dbal(x); }, 0);
+  if(isNaN(amount) || amount <= 0){ showToast('⚠️ Andika kiasi sahihi','error'); return; }
+  if(amount > balance + 0.01){ showToast('⚠️ Kiasi kizidi salio ('+fmtMoney(balance)+')','error'); return; }
+
+  items.sort(function(a,b){ return (a.date||0) - (b.date||0); }); // zamani kwanza
+  var cu = getCurrentUser(), remaining = amount, cleared = 0;
+  for(var j=0;j<items.length && remaining > 0.001;j++){
+    var s = items[j], b = dbal(s), pay = Math.min(b, remaining);
+    s.amountPaid = Number(s.amountPaid||0) + pay;
+    if(!Array.isArray(s.paymentHistory)) s.paymentHistory = [];
+    s.paymentHistory.push({amount:pay, method:method, date:Date.now(), by: cu ? (cu.username||'—') : '—'});
+    if(dbal(s) <= 0.01){
+      s.amountPaid = Number(s.totalPrice||0);
+      s.paid = true; s.paidAt = Date.now();
+      s.paidBy = cu ? cu.id : null; s.paidByName = cu ? cu.username : '—';
+      cleared++;
+    }
+    remaining -= pay;
+  }
+  persistSales(sales);
+  syncLargeDataToSupabase(tenantKey('sales'), sales);
+
+  // Rekodi kwenye Payment History ya owner
+  try{
+    var log = getTenantData('payment_log', []); if(!Array.isArray(log)) log = [];
+    log.push({id:uid(), saleId:Number(items[0].id), customerName:custName(items[0]), debtorPhone:items[0].debtorPhone||'',
+      productName: items.length>1 ? ('Madeni '+items.length) : ((getProduct(items[0].productId)||{}).name||'—'),
+      amount:amount, method:method, balanceBefore:balance, balanceAfter:Math.max(0,balance-amount),
+      paidBy:cu?cu.id:null, paidByName:cu?(cu.fullName||cu.username||'—'):'—', paidByRole:cu?cu.role:'—',
+      store:items[0].store||'—', saleDate:Number(items[0].date)||Date.now(), timestamp:Date.now()});
+    setTenantData('payment_log', log);
+  }catch(err){}
+
+  closeModal();
+  updateDebtsBadge();
+  var left = balance - amount;
+  if(left <= 0.01) showToast('✅ '+custName(items[0])+' amemaliza deni lote — ametoka kwenye wanaodaiwa','success');
+  else showToast('💵 Amelipa '+fmtMoney(amount)+' · Salio: '+fmtMoney(left),'success');
+  navigate('debts');
+};
+
+/* 5. Maelezo ya madeni ya mteja */
+window.showCustomerDebts = function(enc){
+  var g = findGroup(safeDecode(enc));
+  if(!g){ closeModal(); return; }
+  var canDel = canDeleteSales(), canPay = hasPerm('sales_create'), rows = '';
+  g.items.slice().sort(function(a,b){ return (a.date||0)-(b.date||0); }).forEach(function(x, i){
+    var p = getProduct(x.productId);
+    rows += '<tr><td>'+(i+1)+'</td><td>'+(p?escapeHtml(p.name):'--')+'</td><td>'+x.quantity+(x.unit==='carton'?' ctn':'')+'</td>'
+      + '<td>'+fmtMoney(x.totalPrice)+'</td><td style="color:var(--accent-4);">'+fmtMoney(x.amountPaid||0)+'</td>'
+      + '<td><strong style="color:var(--accent-danger);">'+fmtMoney(dbal(x))+'</strong></td><td>'+fmtDate(x.date)+'</td>'
+      + '<td style="display:flex;gap:4px;">'
+      + (canPay ? '<button class="btn btn-success btn-xs" onclick="closeModal();partialPayDebt(\''+x.id+'\')">Lipa</button>' : '')
+      + (canDel ? '<button class="btn btn-danger btn-xs" onclick="closeModal();deleteDebt(\''+x.id+'\')"><i class="fas fa-trash"></i></button>' : '')
+      + '</td></tr>';
+  });
+  openBox('<h3><i class="fas fa-list"></i> Madeni ya '+escapeHtml(g.name)+'</h3><div class="table-wrap"><table><thead><tr><th>#</th><th>Bidhaa</th><th>Qty</th><th>Jumla</th><th>Amelipa</th><th>Salio</th><th>Tarehe</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+    + '<div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">'+t('btn_close')+'</button></div>', '760px');
+};
+
+/* 6. Rekebisha madeni ya zamani yaliyolipwa kamili lakini bado yana paid=false */
+setTimeout(function(){
+  try{
+    if(!currentTenantId) return;
+    var s = getTenantData('sales', []), ch = false;
+    for(var i=0;i<s.length;i++){
+      var x = s[i];
+      if(x && x.paid === false && Number(x.totalPrice) > 0 && Number(x.amountPaid||0) >= Number(x.totalPrice)){
+        x.paid = true; x.paidAt = x.paidAt || Date.now(); ch = true;
+      }
+    }
+    if(ch){ persistSales(s); syncLargeDataToSupabase(tenantKey('sales'), s); }
+    updateDebtsBadge();
+    var a = document.querySelector('.sidebar-nav .nav-item.active');
+    if(a && a.dataset.view === 'debts') navigate('debts');
+  }catch(e){}
+}, 1500);
+
+console.log('%c✅ Debtors grouped by customer — pay all active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
+// ============ PATCH: SAFE SYNC — DATA HAZIFUTIKI, ZINA-SYNC DIRECT ============
+(function(){
+'use strict';
+var SS={loaded:{},snap:{},pending:{},tomb:{},timer:{},flushing:{},since:{},warned:{},fails:0,loading:false,error:false,retryT:null};
+var BATCH=200;
+
+function ent(fk){
+  for(var i=0;i<LARGE_DATA_KEYS.length;i++){
+    var k=LARGE_DATA_KEYS[i];
+    if(fk.length>k.length&&fk.slice(-(k.length+1))==='_'+k)return k;   // rekebisha regex mbovu
+  }
+  return null;
+}
+function owns(fk){return !!(currentTenantId&&fk.indexOf('sb_tenant_'+currentTenantId+'_')===0&&ent(fk));}
+function pcount(){var n=0;Object.keys(SS.pending).forEach(function(k){n+=Object.keys(SS.pending[k]||{}).length;});return n;}
+function hud(){
+  var el=document.getElementById('ssHud');
+  if(!el){el=document.createElement('div');el.id='ssHud';el.style.cssText='position:fixed;left:16px;bottom:128px;z-index:99998;padding:7px 13px;border-radius:14px;font-weight:700;font-size:.72rem;display:none;background:var(--bg-card);border:1px solid var(--border-color);box-shadow:var(--shadow-dropdown)';document.body.appendChild(el);}
+  var n=pcount();
+  if(!n){el.style.display='none';return;}
+  el.style.display='block';
+  el.style.color=SS.error?'var(--accent-danger)':'var(--text-secondary)';
+  el.textContent=SS.error?('⚠ '+n+' bado hazijafika Supabase — inajaribu tena'):('⏳ Inasync '+n+'…');
+}
+function persistPending(fk,obj){try{dbSet(STORES.json,'ss_pending_'+fk,obj||{}).catch(function(){});}catch(e){}}
+function retryLater(ms){
+  clearTimeout(SS.retryT);
+  SS.retryT=setTimeout(function(){
+    if(!currentTenantId)return;
+    LARGE_DATA_KEYS.forEach(function(k){flush('sb_tenant_'+currentTenantId+'_'+k);});
+  },ms||5000);
+}
+
+/* ---------- Gundua mabadiliko (rekodi moja moja) ---------- */
+function scheduleDiff(fk){clearTimeout(SS.timer[fk]);SS.timer[fk]=setTimeout(function(){diffAndQueue(fk);},400);}
+function diffAndQueue(fk){
+  if(!owns(fk)||!SS.loaded[fk])return;
+  var arr=_largeDataCache[fk];if(!Array.isArray(arr))return;
+  var snap=SS.snap[fk]||(SS.snap[fk]={});
+  var pend=SS.pending[fk]||(SS.pending[fk]={});
+  var seen={},queued=0,i;
+  for(i=0;i<arr.length;i++){
+    var it=arr[i];if(!it||it.id==null)continue;
+    var id=String(it.id);seen[id]=1;
+    var s;try{s=JSON.stringify(it);}catch(e){continue;}
+    if(snap[id]===s){if(pend[id]&&!pend[id].tomb)delete pend[id];continue;}
+    if(pend[id]&&pend[id].s===s)continue;
+    pend[id]={s:s,data:JSON.parse(s)};queued++;
+  }
+  var snapIds=Object.keys(snap),gone=[];
+  for(i=0;i<snapIds.length;i++){if(!seen[snapIds[i]])gone.push(snapIds[i]);}
+  if(gone.length){
+    var limit=Math.max(5,Math.round(snapIds.length*0.2));
+    if(gone.length>limit){
+      if(!SS.warned[fk]){SS.warned[fk]=1;showToast('🛡 Ufutaji wa wingi umezuiwa ('+gone.length+' rekodi) — cloud iko salama','warning');}
+    }else{
+      gone.forEach(function(id){
+        if(pend[id]&&pend[id].tomb)return;
+        var old;try{old=JSON.parse(snap[id]);}catch(e){return;}
+        old.__tomb=true;old.deletedAt=Date.now();            // tombstone: rekodi inabaki cloud
+        pend[id]={s:JSON.stringify(old),data:old,tomb:true};queued++;
+      });
+    }
+  }
+  if(queued){persistPending(fk,pend);hud();}
+  if(Object.keys(pend).length)flush(fk);
+}
+
+/* ---------- Tuma Supabase (batch ikifeli, kila rekodi inajaribiwa peke yake) ---------- */
+async function flush(fk){
+  if(SS.flushing[fk]||!owns(fk))return;
+  var pend=SS.pending[fk];if(!pend)return;
+  var ids=Object.keys(pend);if(!ids.length){hud();return;}
+  if(!supabaseClient||navigator.onLine===false){SS.error=true;hud();retryLater(8000);return;}
+  SS.flushing[fk]=true;
+  var table='mex_'+ent(fk),tid=currentTenantId,failed=0;
+  try{
+    for(var i=0;i<ids.length;i+=BATCH){
+      var chunk=ids.slice(i,i+BATCH),sent={},rows=[];
+      chunk.forEach(function(id){var p=pend[id];if(!p)return;sent[id]=p.s;rows.push({id:Number(id),tenant_id:tid,data:p.data});});
+      if(!rows.length)continue;
+      var okIds=[];
+      var r=await supabaseClient.from(table).upsert(rows,{onConflict:'tenant_id,id'});
+      if(!r.error){okIds=Object.keys(sent);}
+      else{
+        console.warn('[SafeSync] batch failed, inajaribu moja moja:',r.error.message);
+        for(var j=0;j<rows.length;j++){
+          var r2=await supabaseClient.from(table).upsert([rows[j]],{onConflict:'tenant_id,id'});
+          if(r2.error){failed++;console.error('[SafeSync] rekodi imeshindwa',table,rows[j].id,r2.error.message);}
+          else okIds.push(String(rows[j].id));
+        }
+      }
+      okIds.forEach(function(id){
+        var p=pend[id];
+        if(p&&p.s===sent[id]){
+          if(p.tomb)delete SS.snap[fk][id];else SS.snap[fk][id]=p.s;
+          delete pend[id];
+        }
+      });
+    }
+  }catch(e){failed++;console.error('[SafeSync] flush error',e);}
+  SS.flushing[fk]=false;
+  persistPending(fk,pend);
+  if(failed){SS.fails++;SS.error=true;retryLater(Math.min(30000,2000*Math.pow(2,SS.fails)));}
+  else{SS.fails=0;SS.error=false;if(Object.keys(pend).length)setTimeout(function(){flush(fk);},300);}
+  hud();
+}
+
+/* ---------- Pakia kutoka cloud na UNGANISHA (si kubadilisha) ---------- */
+window.loadLargeDataFromSupabase=async function(){
+  if(!supabaseClient||!currentTenantId||SS.loading)return;
+  SS.loading=true;
+  var tid=currentTenantId,anyFail=false;
+  try{
+    for(var i=0;i<LARGE_DATA_KEYS.length;i++){
+      if(tid!==currentTenantId)break;
+      var k=LARGE_DATA_KEYS[i],fk='sb_tenant_'+tid+'_'+k,table='mex_'+k;
+      try{
+        var pend=SS.pending[fk]=SS.pending[fk]||{};
+        var saved=await dbGet(STORES.json,'ss_pending_'+fk);
+        if(saved&&typeof saved==='object')Object.keys(saved).forEach(function(id){if(!pend[id])pend[id]=saved[id];});
+
+        var local=_largeDataCache[fk];
+        if(!Array.isArray(local)){var c=await dbGet(STORES.json,'lg_'+fk);local=Array.isArray(c)?c:[];}
+        var base={};
+        local.forEach(function(it){if(it&&it.id!=null){try{base[String(it.id)]=JSON.stringify(it);}catch(e){}}});
+
+        var cloud={},tomb={},last=0,maxMs=0,ok=true;
+        while(true){
+          var res=await supabaseClient.from(table).select('id,data,updated_at').eq('tenant_id',tid).gt('id',last).order('id',{ascending:true}).limit(1000);
+          if(res.error){ok=false;console.error('[SafeSync] load',table,res.error.message);break;}
+          var rows=res.data||[];
+          rows.forEach(function(r){
+            var id=String(r.id);
+            if(r.data&&r.data.__tomb)tomb[id]=1;else if(r.data)cloud[id]=r.data;
+            var ms=Date.parse(r.updated_at);if(ms>maxMs)maxMs=ms;
+          });
+          if(rows.length<1000)break;
+          last=Number(rows[rows.length-1].id);
+        }
+        if(!ok){anyFail=true;continue;}
+
+        // data za zamani kutoka blob (mara moja)
+        var mkey='ss_blob_done_'+fk,legacy=[],blobFound=false;
+        var done=null;try{done=await dbGet(STORES.json,mkey);}catch(e){}
+        if(!done){var blob=await loadLargeDataFromKVBlob(k);if(Array.isArray(blob)){legacy=blob;blobFound=true;}}
+
+        var cur=_largeDataCache[fk];if(!Array.isArray(cur))cur=local;
+        var out={};
+        Object.keys(cloud).forEach(function(id){out[id]=cloud[id];});
+        legacy.forEach(function(it){if(it&&it.id!=null){var id=String(it.id);if(!tomb[id]&&!(id in out))out[id]=it;}});
+        Object.keys(pend).forEach(function(id){
+          var p=pend[id];
+          if(p.tomb){delete out[id];tomb[id]=1;}else out[id]=p.data;
+        });
+        cur.forEach(function(it){
+          if(!it||it.id==null)return;
+          var id=String(it.id);
+          if(tomb[id])return;
+          if(!(id in cloud)){out[id]=it;return;}                       // mpya, haijafika cloud
+          var s;try{s=JSON.stringify(it);}catch(e){return;}
+          if(pend[id]&&!pend[id].tomb){out[id]=it;return;}               // mabadiliko ambayo hayajatumwa
+          if(base[id]!==undefined&&base[id]!==s)out[id]=it;              // yamebadilishwa wakati wa kupakia
+        });
+        var arr=Object.keys(out).map(function(id){return out[id];}).sort(function(a,b){return Number(a.id)-Number(b.id);});
+        _largeDataCache[fk]=arr;
+        var snap={};Object.keys(cloud).forEach(function(id){snap[id]=JSON.stringify(cloud[id]);});
+        SS.snap[fk]=snap;SS.tomb[fk]=tomb;
+        SS.since[fk]=new Date(Math.max(0,maxMs-10000)).toISOString();
+        SS.loaded[fk]=true;
+        try{await dbSet(STORES.json,'lg_'+fk,arr);}catch(e){}
+        if(blobFound){try{await dbSet(STORES.json,mkey,1);}catch(e){}}
+        diffAndQueue(fk);                                               // sukuma kilichobaki local
+      }catch(e){anyFail=true;console.error('[SafeSync] load error',k,e);}
+    }
+    _largeDataLoaded=true;
+  }finally{SS.loading=false;}
+  if(anyFail)setTimeout(function(){window.loadLargeDataFromSupabase();},20000);
+  retryLater(3000);hud();
+};
+
+/* ---------- Mabadiliko ya simu nyingine ---------- */
+async function pullDelta(){
+  if(!supabaseClient||!currentTenantId||SS.loading)return;
+  var tid=currentTenantId,changed=false;
+  for(var i=0;i<LARGE_DATA_KEYS.length;i++){
+    var k=LARGE_DATA_KEYS[i],fk='sb_tenant_'+tid+'_'+k;
+    if(!SS.loaded[fk]||!SS.since[fk])continue;
+    var cursor=SS.since[fk],guard=0;
+    while(guard++<20){
+      var res;
+      try{res=await supabaseClient.from('mex_'+k).select('id,data,updated_at').eq('tenant_id',tid).gt('updated_at',cursor).order('updated_at',{ascending:true}).limit(1000);}catch(e){break;}
+      if(tid!==currentTenantId)return;
+      if(res.error||!res.data||!res.data.length)break;
+      var cache=_largeDataCache[fk]||[],idx={},snap=SS.snap[fk]||(SS.snap[fk]={}),pend=SS.pending[fk]||{},maxMs=Date.parse(cursor)||0;
+      cache.forEach(function(it,ix){if(it&&it.id!=null)idx[String(it.id)]=ix;});
+      res.data.forEach(function(r){
+        var id=String(r.id),ms=Date.parse(r.updated_at);if(ms>maxMs)maxMs=ms;
+        if(pend[id])return;
+        if(r.data&&r.data.__tomb){if(id in idx){cache[idx[id]]=null;changed=true;}delete snap[id];return;}
+        if(!r.data)return;
+        var s=JSON.stringify(r.data);if(snap[id]===s)return;
+        snap[id]=s;changed=true;
+        if(id in idx)cache[idx[id]]=r.data;else{cache.push(r.data);idx[id]=cache.length-1;}
+      });
+      _largeDataCache[fk]=cache.filter(Boolean);
+      cursor=new Date(maxMs).toISOString();
+      if(res.data.length<1000)break;
+    }
+    SS.since[fk]=new Date(Math.max(0,Date.parse(cursor)-10000)).toISOString();
+  }
+  if(changed){try{softRefreshCurrentView(false);updateLowStockBadge();updateDebtsBadge();}catch(e){}}
+}
+setInterval(function(){if(document.visibilityState==='visible')pullDelta();},45000);
+
+/* ---------- Badilisha function za zamani zenye matatizo ---------- */
+window.setLargeData=function(fk,val){
+  var incoming=Array.isArray(val)?val:[];
+  _largeDataCache[fk]=incoming;
+  try{dbSet(STORES.json,'lg_'+fk,incoming).catch(function(){});}catch(e){}
+  if(owns(fk))scheduleDiff(fk);
+  return {ok:true};
+};
+window.syncLargeDataToSupabase=function(fk){if(owns(fk))scheduleDiff(fk);};
+window.syncLargeDataToKVBlob=function(e,a,cb){if(cb)cb(true);};     // hakuna blob tena
+window.flushLargeDataSync=function(){};
+var _prevShould=window.shouldSyncKey;
+window.shouldSyncKey=function(key){if(String(key).indexOf('__blob')!==-1)return false;return _prevShould(key);};
+
+window.pullTenantDataForLogin=async function(tenantId){
+  if(!supabaseClient||!tenantId)return {ok:false};
+  try{
+    var res=await supabaseClient.from(TBL_KV).select('key,value').like('key','sb_tenant_'+tenantId+'_%').not('key','like','%__blob');
+    if(res.error)throw res.error;
+    (res.data||[]).forEach(function(r){
+      if(r.value==null)return;var key=r.key;
+      if(key.indexOf('__blob')!==-1)return;
+      for(var i=0;i<LARGE_DATA_KEYS.length;i++){if(key==='sb_tenant_'+tenantId+'_'+LARGE_DATA_KEYS[i])return;}
+      try{localStorage.setItem(key,JSON.stringify(r.value));}catch(e){}
+    });
+    return {ok:true};
+  }catch(e){return {ok:false,error:(e&&e.message)||'Tenant pull failed'};}
+};
+
+function flushNow(){
+  if(!currentTenantId)return;
+  LARGE_DATA_KEYS.forEach(function(k){var fk='sb_tenant_'+currentTenantId+'_'+k;clearTimeout(SS.timer[fk]);diffAndQueue(fk);flush(fk);});
+}
+window.__cloudBackupNow=async function(){flushNow();return {ok:true};};
+window.__patchBackupNow=function(){flushNow();return null;};
+window.__forceUploadAllToSupabase=window.__cloudBackupNow;
+
+var _prevReset=window.resetAllAppState;
+window.resetAllAppState=function(){
+  try{
+    LARGE_DATA_KEYS.forEach(function(k){var fk='sb_tenant_'+currentTenantId+'_'+k;clearTimeout(SS.timer[fk]);diffAndQueue(fk);persistPending(fk,SS.pending[fk]);});
+  }catch(e){}
+  _prevReset();
+  SS.loaded={};SS.snap={};SS.tomb={};SS.since={};SS.warned={};SS.pending={};SS.loading=false;clearTimeout(SS.retryT);
+};
+
+var _prevGFS=window.getFilteredSales;
+window.getFilteredSales=function(){return _prevGFS().filter(function(x){return x.deleted!==true;});};
+
+var _lastUid=0;
+window.uid=function(){var v=Date.now()*1000+Math.floor(Math.random()*1000);if(v<=_lastUid)v=_lastUid+1;_lastUid=v;return v;};
+
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='hidden')flushNow();else pullDelta();
+});
+window.addEventListener('beforeunload',flushNow);
+window.addEventListener('online',function(){retryLater(500);});
+
+window.__ssStatus=async function(){
+  var out=[];
+  for(var i=0;i<LARGE_DATA_KEYS.length;i++){
+    var k=LARGE_DATA_KEYS[i],fk='sb_tenant_'+currentTenantId+'_'+k;
+    var h=await supabaseClient.from('mex_'+k).select('id',{count:'exact',head:true}).eq('tenant_id',currentTenantId);
+    out.push({data:k,local:(_largeDataCache[fk]||[]).length,cloud:h.error?('ERR '+h.error.message):h.count,pending:Object.keys(SS.pending[fk]||{}).length,loaded:!!SS.loaded[fk]});
+  }
+  console.table(out);return out;
+};
+console.log('%c🛡 SafeSync active — rekodi hazifutiki, kila badiliko linaenda Supabase','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
