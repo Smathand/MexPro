@@ -10105,6 +10105,316 @@ window.__ssStatus=async function(){
 console.log('%c🛡 SafeSync active — rekodi hazifutiki, kila badiliko linaenda Supabase','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: SYNC DIAGNOSTIC BUTTON (bila F12) ============
+(function(){
+'use strict';
+
+var ENT = ['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'];
+
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function hint(code, msg){
+  var m = String(msg||'').toLowerCase();
+  if(code==='42P01' || code==='PGRST205' || m.indexOf('does not exist')!==-1 || m.indexOf('could not find the table')!==-1)
+    return 'Table haipo → endesha SQL ya "Hatua 2" kwenye Supabase SQL Editor.';
+  if(code==='42501' || m.indexOf('row-level security')!==-1 || m.indexOf('permission denied')!==-1)
+    return 'RLS inazuia → endesha SQL ya "Hatua 2" (inaweka policy).';
+  if(code==='42703' || m.indexOf('column')!==-1)
+    return 'Column haipo → endesha SQL ya "Hatua 2".';
+  if(code==='22003' || m.indexOf('out of range')!==-1)
+    return 'id ni int4 → inatakiwa bigint.';
+  if(code==='42P10' || m.indexOf('on conflict')!==-1)
+    return 'onConflict si sahihi → primary key ya table si "id".';
+  return '';
+}
+
+async function runDiag(){
+  var out = [];
+  if(!supabaseClient){ out.push({ok:false, t:'Supabase client', m:'Haijaconnect (angalia internet)'}); return out; }
+  if(!currentTenantId){ out.push({ok:false, t:'Login', m:'Ingia kwanza kama kampuni (si Super Admin)'}); return out; }
+
+  for(var i=0;i<ENT.length;i++){
+    var name = 'mex_'+ENT[i];
+    try{
+      var r = await supabaseClient.from(name).select('id',{count:'exact',head:true});
+      if(r.error) out.push({ok:false, t:name+' (soma)', m:(r.error.code||'')+' | '+r.error.message, h:hint(r.error.code,r.error.message)});
+      else out.push({ok:true, t:name+' (soma)', m:'rows: '+(r.count||0)});
+    }catch(e){ out.push({ok:false, t:name+' (soma)', m:String(e&&e.message||e)}); }
+  }
+
+  // Jaribio la kuandika (kwa sales, kisha lifute)
+  try{
+    var testId = 999000000000000 + Math.floor(Math.random()*1000);
+    var w = await supabaseClient.from('mex_sales').upsert(
+      [{id:testId, tenant_id:'__test', data:{}, updated_at:new Date().toISOString()}],
+      {onConflict:'id'}
+    );
+    if(w.error) out.push({ok:false, t:'JARIBIO LA KUANDIKA mex_sales', m:(w.error.code||'')+' | '+w.error.message, h:hint(w.error.code,w.error.message)});
+    else{
+      out.push({ok:true, t:'JARIBIO LA KUANDIKA mex_sales', m:'imefanikiwa'});
+      await supabaseClient.from('mex_sales').delete().eq('id',testId).eq('tenant_id','__test');
+    }
+  }catch(e){ out.push({ok:false, t:'JARIBIO LA KUANDIKA', m:String(e&&e.message||e)}); }
+
+  return out;
+}
+
+function showResult(list){
+  var plain = list.map(function(x){ return (x.ok?'OK  ':'FAIL ')+x.t+' : '+x.m+(x.h?(' -> '+x.h):''); }).join('\n');
+  window.__lastDiagText = plain;
+
+  var rows = list.map(function(x){
+    return '<div style="padding:8px 10px;border-bottom:1px solid var(--border-color);font-size:.8rem;">'
+      + '<div style="font-weight:800;color:'+(x.ok?'var(--accent-4)':'var(--accent-danger)')+';">'+(x.ok?'✅ ':'❌ ')+esc(x.t)+'</div>'
+      + '<div style="color:var(--text-secondary);word-break:break-word;">'+esc(x.m)+'</div>'
+      + (x.h?'<div style="color:#d97706;font-weight:700;margin-top:3px;">👉 '+esc(x.h)+'</div>':'')
+      + '</div>';
+  }).join('');
+
+  var ov = document.getElementById('modalOverlay'), bx = document.getElementById('modalBox');
+  bx.style.padding=''; bx.style.overflow=''; bx.style.borderRadius=''; bx.style.maxWidth='560px';
+  bx.innerHTML = '<h3><i class="fas fa-stethoscope" style="color:var(--accent-1);"></i> Matokeo ya Sync</h3>'
+    + '<div style="max-height:60vh;overflow-y:auto;">'+rows+'</div>'
+    + '<div class="form-actions">'
+    + '<button class="btn btn-secondary" onclick="copyToClipboardText(window.__lastDiagText)"><i class="fas fa-copy"></i> Copy matokeo</button>'
+    + '<button class="btn btn-primary" onclick="closeModal()">Funga</button></div>';
+  ov.classList.add('show'); document.body.classList.add('modal-open');
+}
+
+window.__runSyncDiag = async function(){
+  showToast('🔍 Inapima sync...','info');
+  var list = await runDiag();
+  showResult(list);
+};
+
+function addButton(){
+  if(document.getElementById('syncDiagBtn')) return;
+  var b = document.createElement('button');
+  b.id = 'syncDiagBtn';
+  b.innerHTML = '<i class="fas fa-stethoscope"></i> Pima Sync';
+  b.style.cssText = 'position:fixed;right:14px;bottom:80px;z-index:99997;padding:10px 16px;border-radius:24px!important;background:#8b5cf6!important;color:#fff!important;font-weight:700;font-size:.8rem;box-shadow:0 6px 20px rgba(0,0,0,.25)!important;';
+  b.onclick = window.__runSyncDiag;
+  document.body.appendChild(b);
+}
+addButton();
+
+})();
+// ============ PATCH END ============
+// ============ PATCH: FIX INVENTORY ADD + LOW STOCK ADD + SYNC POPUP 4s ============
+(function(){
+'use strict';
+
+/* ---------- 1. CSS: ficha ssHud ya kudumu, ongeza popup, rekebisha z-index ---------- */
+var st=document.createElement('style');
+st.textContent=
+ '#ssHud{display:none!important}'+
+ '#modalOverlay{z-index:10020}'+
+ '#mexSyncPop{position:fixed;left:50%;bottom:90px;transform:translateX(-50%) translateY(20px);z-index:100000;'+
+ 'background:var(--bg-card);color:var(--accent-danger);border:1px solid var(--accent-danger);border-radius:14px;'+
+ 'padding:10px 16px;font-weight:700;font-size:.8rem;box-shadow:var(--shadow-dropdown);opacity:0;pointer-events:none;'+
+ 'transition:opacity .25s,transform .25s;max-width:90vw;text-align:center}'+
+ '#mexSyncPop.show{opacity:1;transform:translateX(-50%) translateY(0)}';
+document.head.appendChild(st);
+
+/* ---------- 2. Popup ya sync: inaonekana sekunde 4 kisha inaondoka ---------- */
+var popTimer=null,lastShow=0;
+function popSync(msg){
+  var el=document.getElementById('mexSyncPop');
+  if(!el){el=document.createElement('div');el.id='mexSyncPop';document.body.appendChild(el);}
+  el.textContent=msg;
+  el.classList.add('show');
+  clearTimeout(popTimer);
+  popTimer=setTimeout(function(){el.classList.remove('show');},4000);
+}
+setInterval(function(){
+  var h=document.getElementById('ssHud');
+  if(!h||h.style.display==='none')return;
+  var txt=h.textContent||'';
+  if(txt.indexOf('⚠')===-1)return;                 // onyesha kosa tu, si "Inasync..."
+  var now=Date.now();
+  if(now-lastShow<30000)return;                    // isijirudie kila sekunde
+  lastShow=now;
+  popSync('⚠ Data bado hazijafika Supabase — inajaribu tena');
+},1000);
+
+/* ---------- 3. Rekebisha upsert ya Supabase (onConflict mbovu = sync inafeli) ---------- */
+function wrapClient(){
+  var c=window.supabaseClient;
+  if(!c||c.__mexWrapped)return;
+  c.__mexWrapped=true;
+  var origFrom=c.from.bind(c);
+  c.from=function(table){
+    var q=origFrom(table);
+    if(String(table).indexOf('mex_')!==0||!q||typeof q.upsert!=='function')return q;
+    var origUpsert=q.upsert.bind(q);
+    q.upsert=function(rows,opts){
+      if(opts&&opts.onConflict==='tenant_id,id'){
+        return Promise.resolve(origUpsert(rows,opts)).then(function(r){
+          if(r&&r.error){
+            // table haina unique ya (tenant_id,id) → jaribu na id peke yake
+            return origFrom(table).upsert(rows,{onConflict:'id'});
+          }
+          return r;
+        });
+      }
+      return origUpsert(rows,opts);
+    };
+    return q;
+  };
+}
+var _origInit=window.initSupabase;
+window.initSupabase=function(){
+  var r=_origInit.apply(this,arguments);
+  wrapClient();
+  return r;
+};
+wrapClient();
+
+/* ---------- 4. Njia salama ya kuhifadhi products ---------- */
+function saveProductsSafe(ps){
+  var fk=tenantKey('products');
+  persistProducts(ps);
+  _largeDataCache[fk]=ps;                                   // hakikisha cache ina data
+  try{dbSet(STORES.json,'lg_'+fk,ps).catch(function(){});}catch(e){}
+  try{syncLargeDataToSupabase(fk,ps);}catch(e){}
+}
+function refreshActiveView(){
+  var area=document.getElementById('contentArea');
+  var active=document.querySelector('.sidebar-nav .nav-item.active');
+  if(area&&active&&typeof views[active.dataset.view]==='function'){
+    var sp=area.scrollTop;
+    area.innerHTML=views[active.dataset.view]();
+    area.scrollTop=sp;
+    setTimeout(function(){try{hydrateMedia();}catch(e){}},20);
+  }
+}
+
+/* ---------- 5. ADD PRODUCT (inahifadhi na kuthibitisha) ---------- */
+window.submitProduct=function(e){
+  if(e&&e.preventDefault)e.preventDefault();
+  try{
+    if(!window.canAddInventory()){
+      showToast('⚠ Huna ruhusa ya "Add Products". Mmiliki awashe kwenye Roles.','error');
+      return;
+    }
+    var form=(e&&e.target&&e.target.tagName==='FORM')?e.target:document.querySelector('#modalBox form');
+    if(!form){showToast('⚠ Form haipatikani','error');return;}
+    var fd=new FormData(form);
+    var n=String(fd.get('name')||'').trim();
+    var bc=String(fd.get('barcode')||'').trim();
+    var pr=parseFloat(fd.get('price'));
+    var co=parseFloat(fd.get('cost'));
+    var q=parseInt(fd.get('quantity'),10);if(isNaN(q)||q<0)q=0;
+    var cat=String(fd.get('category')||'').trim()||'General';
+    var store=String(fd.get('store')||'').trim()||getCatalogStore();
+    var cartonSize=parseInt(fd.get('cartonSize'),10)||0;
+    var cartonPrice=parseFloat(fd.get('cartonPrice'))||0;
+    var cartonQty=parseInt(fd.get('cartonQty'),10)||0;
+    var exp=String(fd.get('expiryDate')||'').trim();
+
+    if(!n){showToast('⚠ Jina la bidhaa linahitajika','error');return;}
+    if(isNaN(pr)||pr<0){showToast('⚠ Weka bei sahihi','error');return;}
+    if(isNaN(co)||co<0){showToast('⚠ Weka cost sahihi','error');return;}
+
+    var ps=getTenantData('products',[]);
+    if(!Array.isArray(ps))ps=[];
+    if(bc){
+      var tb=bc.toLowerCase();
+      for(var i=0;i<ps.length;i++){
+        if(ps[i]&&ps[i].barcode&&String(ps[i].barcode).trim().toLowerCase()===tb){
+          showToast('⚠ Barcode inatumika na: '+(ps[i].name||'bidhaa nyingine'),'error');
+          return;
+        }
+      }
+    }
+    var id=uid();
+    var prod={
+      id:id,createdAt:id,name:n,barcode:bc,price:pr,cost:co,category:cat,quantity:q,store:store,image:'',
+      expiryDate:exp,cartonSize:cartonSize,cartonPrice:cartonPrice,cartonQty:cartonQty,
+      costPerCarton:cartonSize>0?(co*cartonSize):0
+    };
+    ps.push(prod);
+    saveProductsSafe(ps);
+
+    // THIBITISHA kwamba imeingia
+    var check=getTenantData('products',[]);
+    var found=false;
+    for(var k=0;k<check.length;k++){if(check[k]&&Number(check[k].id)===Number(id)){found=true;break;}}
+    if(!found){
+      var rebuilt=(Array.isArray(check)?check.slice():[]);
+      rebuilt.push(prod);
+      saveProductsSafe(rebuilt);
+    }
+
+    inventorySearchTerm='';
+    _pageState.inventory=0;
+    closeModal();
+    showToast('✅ Bidhaa imeongezwa: '+n,'success');
+    navigate('inventory');
+  }catch(err){
+    console.error('[AddProduct]',err);
+    showToast('❌ Imeshindikana: '+(err&&err.message||err),'error');
+  }
+};
+
+/* ---------- 6. ADD STOCK (Inventory + Low Stock) ---------- */
+window.submitStockAdjust=function(e,pid){
+  if(e&&e.preventDefault)e.preventDefault();
+  try{
+    if(!window.canAddInventory()){
+      showToast('⚠ Huna ruhusa ya "Add Products". Mmiliki awashe kwenye Roles.','error');
+      return;
+    }
+    var fd=new FormData(e.target);
+    var adj=parseInt(fd.get('adjust'),10);
+    if(isNaN(adj)||adj===0){showToast('⚠ Andika namba sahihi (si 0)','warning');return;}
+
+    var ps=getTenantData('products',[]);
+    var prod=null,pidNum=Number(pid);
+    for(var i=0;i<ps.length;i++){
+      if(ps[i]&&Number(ps[i].id)===pidNum){prod=ps[i];break;}
+    }
+    if(!prod){showToast('❌ Bidhaa haikupatikana','error');return;}
+
+    var newQty=Math.max(0,(Number(prod.quantity)||0)+adj);
+    prod.quantity=newQty;
+    saveProductsSafe(ps);
+
+    if(adj>0){
+      try{
+        var u=getCurrentUser();
+        logInventoryTransaction({
+          id:uid(),productId:prod.id,productName:prod.name,type:'stock_added',adjust:adj,newQty:newQty,
+          by:u?u.id:null,byName:u?(u.fullName||u.username):'System',store:prod.store||'',timestamp:Date.now()
+        });
+        updateRestockedBadge();
+      }catch(le){console.warn('[StockLog]',le);}
+    }
+
+    closeModal();
+    showToast('✅ Stock imesasishwa: '+prod.name+' (sasa: '+newQty+')','success');
+    updateLowStockBadge();
+    var ls=document.getElementById('lowStockModal');
+    if(ls&&ls.classList.contains('show')&&typeof renderLowStockRows==='function')renderLowStockRows();
+    refreshActiveView();
+  }catch(err){
+    console.error('[StockAdjust]',err);
+    showToast('❌ Imeshindikana: '+(err&&err.message||err),'error');
+  }
+};
+
+/* ---------- 7. Kitufe cha "+" kwenye Low Stock ---------- */
+window.adjustStock=function(id){
+  if(!window.canAddInventory()){
+    showToast('⚠ Huna ruhusa ya "Add Products". Mmiliki awashe kwenye Roles.','error');
+    return;
+  }
+  openModal('adjustStock',id);
+};
+
+console.log('%c✅ Fix applied: Add product, Low stock add, Sync popup 4s','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
