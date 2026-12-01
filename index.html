@@ -10415,6 +10415,25 @@ window.adjustStock=function(id){
 console.log('%c✅ Fix applied: Add product, Low stock add, Sync popup 4s','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ===== Pima Sync: Super Admin tu =====
+(function(){
+  var st = document.createElement('style');
+  st.textContent = '#syncDiagBtn{display:none!important}' +
+                   'body.is-superadmin #syncDiagBtn{display:inline-block!important}';
+  document.head.appendChild(st);
+
+  setInterval(function(){
+    var app = document.getElementById('appContainer');
+    var on = !!(isSuperAdmin && app && app.classList.contains('active'));
+    document.body.classList.toggle('is-superadmin', on);
+  }, 500);
+
+  var _run = window.__runSyncDiag;
+  window.__runSyncDiag = function(){
+    if(!isSuperAdmin){ return; }   // watumiaji wengine hawawezi kuiendesha hata kwa console
+    return _run.apply(this, arguments);
+  };
+})();
 </script>
 </body>
 </html>
