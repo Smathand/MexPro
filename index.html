@@ -10415,25 +10415,191 @@ window.adjustStock=function(id){
 console.log('%c✅ Fix applied: Add product, Low stock add, Sync popup 4s','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
-// ===== Pima Sync: Super Admin tu =====
+// ============ PATCH: DATA VERIFICATION (company accounts + their users) ============
 (function(){
-  var st = document.createElement('style');
-  st.textContent = '#syncDiagBtn{display:none!important}' +
-                   'body.is-superadmin #syncDiagBtn{display:inline-block!important}';
-  document.head.appendChild(st);
+'use strict';
 
-  setInterval(function(){
-    var app = document.getElementById('appContainer');
-    var on = !!(isSuperAdmin && app && app.classList.contains('active'));
-    document.body.classList.toggle('is-superadmin', on);
-  }, 500);
+var ENT=[
+  {k:'sales',l:'Sales'},
+  {k:'products',l:'Products'},
+  {k:'expenses',l:'Expenses'},
+  {k:'punchHistory',l:'Attendance'},
+  {k:'transfers',l:'Stock transfers'},
+  {k:'statuses',l:'Statuses'},
+  {k:'inv_transactions',l:'Inventory log'}
+];
+var H={ok:0,fail:0,lastOk:0,lastFail:0,lastError:'',lastTable:''};
 
-  var _run = window.__runSyncDiag;
-  window.__runSyncDiag = function(){
-    if(!isSuperAdmin){ return; }   // watumiaji wengine hawawezi kuiendesha hata kwa console
-    return _run.apply(this, arguments);
+/* remove the old floating "Pima Sync" button (it only worked for company accounts anyway) */
+var oldBtn=document.getElementById('syncDiagBtn');
+if(oldBtn)oldBtn.remove();
+
+/* ---------- track upload success / failure on this device ---------- */
+function wrap(){
+  var c=window.supabaseClient;
+  if(!c||c.__mexTrackDV)return;
+  c.__mexTrackDV=true;
+  var of=c.from.bind(c);
+  var tables=ENT.map(function(x){return 'mex_'+x.k;});
+  c.from=function(table){
+    var q=of(table);
+    if(tables.indexOf(table)===-1||!q||typeof q.upsert!=='function')return q;
+    var ou=q.upsert.bind(q);
+    q.upsert=function(rows,opts){
+      return Promise.resolve(ou(rows,opts)).then(function(r){
+        if(r&&r.error){H.fail++;H.lastFail=Date.now();H.lastError=((r.error.code||'')+' '+(r.error.message||'')).trim();H.lastTable=table;}
+        else{H.ok++;H.lastOk=Date.now();}
+        return r;
+      },function(e){
+        H.fail++;H.lastFail=Date.now();H.lastError=String(e&&e.message||e);H.lastTable=table;
+        throw e;
+      });
+    };
+    return q;
   };
+}
+var wt=setInterval(function(){wrap();if(window.supabaseClient&&window.supabaseClient.__mexTrackDV)clearInterval(wt);},800);
+
+/* ---------- nav ---------- */
+NAV_MAP.dataVerification='nav_dataverify';
+LANG_DATA.en.nav_dataverify='Data Verification';
+LANG_DATA.sw.nav_dataverify='Data Verification';
+
+function injectNav(){
+  if(document.getElementById('navDataVerification'))return;
+  var anchor=document.getElementById('navSuperAdmin');
+  if(!anchor||!anchor.parentNode)return;
+  var b=document.createElement('button');
+  b.className='nav-item';b.id='navDataVerification';b.dataset.view='dataVerification';b.style.display='none';
+  b.innerHTML='<i class="fas fa-shield-halved"></i><span>Data Verification</span>';
+  b.onclick=function(){navigate('dataVerification');};
+  anchor.parentNode.insertBefore(b,anchor);
+}
+injectNav();
+
+var _prevPerm=window.applyPermissionDrivenUI;
+window.applyPermissionDrivenUI=function(){
+  _prevPerm.apply(this,arguments);
+  injectNav();
+  var n=document.getElementById('navDataVerification');
+  if(n)n.style.display=(!isSuperAdmin&&!isMexEmployee&&currentTenantId)?'flex':'none';
+};
+
+/* ---------- helpers ---------- */
+function esc(s){return escapeHtml(s);}
+function hint(code,msg){
+  var m=String(msg||'').toLowerCase();
+  if(code==='42P01'||code==='PGRST205'||m.indexOf('does not exist')!==-1||m.indexOf('could not find the table')!==-1)return 'A required table is missing in the database. Contact support.';
+  if(code==='42501'||m.indexOf('row-level security')!==-1||m.indexOf('permission denied')!==-1)return 'The database is blocking writes (permissions). Contact support.';
+  if(code==='42P10'||m.indexOf('on conflict')!==-1)return 'Database configuration problem. Contact support.';
+  if(code==='23503'||m.indexOf('foreign key')!==-1)return 'Database rule is rejecting the data. Contact support.';
+  if(m.indexOf('failed to fetch')!==-1||m.indexOf('network')!==-1)return 'Network problem. Check your internet connection.';
+  if(m.indexOf('jwt')!==-1||m.indexOf('apikey')!==-1)return 'Server key problem. Contact support.';
+  return '';
+}
+function pendingNow(){
+  var el=document.getElementById('ssHud');
+  if(!el||el.style.display==='none')return 0;
+  var m=(el.textContent||'').match(/(\d+)/);
+  return m?Number(m[1]):0;
+}
+function pill(cls,txt){return '<span class="badge badge-'+cls+'">'+txt+'</span>';}
+
+/* ---------- view ---------- */
+var _busy=false;
+views.dataVerification=function(){
+  if(isSuperAdmin||isMexEmployee)return '';
+  setTimeout(window.runDataVerification,50);
+  return '<div class="section-header"><h2><i class="fas fa-shield-halved" style="color:var(--accent-1);"></i> Data Verification</h2>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'
+    +'<button class="btn btn-secondary btn-icon" onclick="uploadNowDV()"><i class="fas fa-cloud-arrow-up"></i> Upload now</button>'
+    +'<button class="btn btn-primary btn-icon" onclick="runDataVerification()"><i class="fas fa-stethoscope"></i> Test Sync</button>'
+    +'</div></div>'
+    +'<div style="background:rgba(59,130,246,.08);border-left:3px solid #3b82f6;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:.82rem;color:var(--text-secondary);">'
+    +'<i class="fas fa-info-circle" style="color:#3b82f6;"></i> This page checks that the data on this device is safely stored in the cloud. Press <strong>Test Sync</strong> at any time to run the check.</div>'
+    +'<div id="dvBody"><div class="card"><div class="card-body" style="text-align:center;padding:40px;"><i class="fas fa-circle-notch fa-spin"></i> Checking your data...</div></div></div>';
+};
+
+window.uploadNowDV=function(){
+  try{if(typeof window.__cloudBackupNow==='function')window.__cloudBackupNow(true);}catch(e){}
+  showToast('Uploading your data...','info');
+  setTimeout(window.runDataVerification,4000);
+};
+
+window.runDataVerification=async function(){
+  if(_busy||isSuperAdmin||isMexEmployee||!currentTenantId)return;
+  var body=document.getElementById('dvBody');
+  if(!body)return;
+  _busy=true;
+  var sb=window.supabaseClient,tid=currentTenantId;
+  try{
+    if(!sb){body.innerHTML='<div class="card"><div class="card-body" style="color:var(--accent-danger);font-weight:700;">❌ No connection to the server. Check your internet and try again.</div></div>';return;}
+
+    /* 1. read each table (this company only) */
+    var readOk=true,readErr='',rows='',notUp=0;
+    for(var i=0;i<ENT.length;i++){
+      var e=ENT[i];
+      var local=(_largeDataCache['sb_tenant_'+tid+'_'+e.k]||[]).length;
+      var cloud=null,err='';
+      try{
+        var r=await sb.from('mex_'+e.k).select('id',{count:'exact',head:true}).eq('tenant_id',tid);
+        if(r.error){err=(r.error.code||'')+' '+r.error.message;readOk=false;readErr=err;}
+        else cloud=r.count||0;
+      }catch(ex){err=String(ex&&ex.message||ex);readOk=false;readErr=err;}
+
+      var status;
+      if(cloud===null)status=pill('danger','❌ Cannot read')+'<div style="font-size:.7rem;color:var(--accent-danger);">'+esc(err)+'</div>';
+      else if(local>cloud){notUp+=(local-cloud);status=pill('warning','⏳ '+(local-cloud)+' not uploaded yet');}
+      else status=pill('success','✅ Synced');
+      rows+='<tr><td><strong>'+e.l+'</strong></td><td>'+local+'</td><td>'+(cloud===null?'—':cloud)+'</td><td>'+status+'</td></tr>';
+    }
+
+    /* 2. write test (uses a throw-away test row, removed straight after) */
+    var writeOk=true,writeErr='';
+    try{
+      var testId=999000000000000+Math.floor(Math.random()*100000);
+      var w=await sb.from('mex_sales').upsert([{id:testId,tenant_id:'__test',data:{},updated_at:new Date().toISOString()}],{onConflict:'id'});
+      if(w.error){writeOk=false;writeErr=((w.error.code||'')+' '+w.error.message).trim();}
+      else await sb.from('mex_sales').delete().eq('id',testId).eq('tenant_id','__test');
+    }catch(ex){writeOk=false;writeErr=String(ex&&ex.message||ex);}
+
+    var pend=pendingNow();
+    var recentFail=H.lastFail>H.lastOk&&Date.now()-H.lastFail<10*60000;
+    var offline=navigator.onLine===false;
+
+    var cls,title,sub='';
+    if(offline){cls='warn';title='⚠ You are offline';sub='Your data is saved on this device and will upload automatically when the internet is back.';}
+    else if(!readOk||!writeOk||recentFail){cls='bad';title='❌ Problem: your data cannot reach the server';sub=hint('',writeErr||readErr||H.lastError);}
+    else if(notUp>0||pend>0){cls='warn';title='⏳ Some data is still uploading';sub='Keep the app open with internet on. Press “Upload now”, then “Test Sync” again in a minute.';}
+    else{cls='ok';title='✅ All your data is safely stored in the cloud';sub='Nothing is waiting to upload.';}
+    var col=cls==='ok'?'var(--accent-4)':(cls==='warn'?'var(--accent-3)':'var(--accent-danger)');
+    var bg=cls==='ok'?'rgba(16,185,129,.08)':(cls==='warn'?'rgba(245,158,11,.1)':'rgba(239,68,68,.08)');
+
+    var banner='<div style="border-radius:16px;padding:16px 20px;margin-bottom:16px;border:2px solid '+col+';background:'+bg+';">'
+      +'<div style="font-weight:800;font-size:1.05rem;color:'+col+';">'+title+'</div>'
+      +(sub?'<div style="font-size:.82rem;margin-top:6px;color:var(--text-secondary);">'+esc(sub)+'</div>':'')
+      +'<div style="font-size:.82rem;margin-top:8px;color:var(--text-secondary);">Reading from server: '+(readOk?'✅ OK':'❌ '+esc(readErr))
+      +' &nbsp;|&nbsp; Saving to server: '+(writeOk?'✅ OK':'❌ '+esc(writeErr))+'</div>'
+      +'<div style="font-size:.7rem;color:var(--text-muted);margin-top:6px;">Checked: '+fmtDateTime(Date.now())+'</div></div>';
+
+    var stats='<div class="stats-grid">'
+      +'<div class="stat-card"><div class="stat-label">Waiting to upload</div><div class="stat-value '+((pend||notUp)?'gold':'primary')+'">'+Math.max(pend,notUp)+'</div></div>'
+      +'<div class="stat-card"><div class="stat-label">Last successful upload</div><div class="stat-value primary" style="font-size:.95rem;">'+(H.lastOk?fmtRelative(H.lastOk):'—')+'</div></div>'
+      +'<div class="stat-card"><div class="stat-label">Failed uploads</div><div class="stat-value '+(H.fail?'red':'primary')+'">'+H.fail+'</div></div>'
+      +'<div class="stat-card"><div class="stat-label">Internet</div><div class="stat-value '+(offline?'red':'primary')+'">'+(offline?'Offline':'Online')+'</div></div></div>';
+
+    var table='<div class="card"><div class="card-header"><h3><i class="fas fa-database"></i> Your data</h3></div><div class="card-body"><div class="table-wrap"><table><thead><tr><th>Data</th><th>On this device</th><th>In the cloud</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+      +'<div style="font-size:.72rem;color:var(--text-muted);margin-top:10px;">Cloud numbers can be slightly higher than device numbers because deleted records are kept for safety.</div></div></div>';
+
+    body.innerHTML=banner+stats+table;
+  }catch(err){
+    body.innerHTML='<div class="card"><div class="card-body" style="color:var(--accent-danger);">❌ '+esc(String(err&&err.message||err))+'</div></div>';
+  }finally{_busy=false;}
+};
+
+console.log('%c✅ Data Verification active (company accounts)','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
