@@ -10600,6 +10600,232 @@ window.runDataVerification=async function(){
 console.log('%c✅ Data Verification active (company accounts)','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH FINAL: DATA SAFETY + BUG FIXES ============
+(function(){
+'use strict';
+
+function toast(m,t){ try{ showToast(m,t||'info'); }catch(e){} }
+function findSale(id){
+  var s=getTenantData('sales',[]);
+  for(var i=0;i<s.length;i++){ if(s[i]&&Number(s[i].id)===Number(id)) return s[i]; }
+  return null;
+}
+
+/* ---------- 1. Subiri IndexedDB ipakiwe KABLA ya app kufunguka (zuia kuandika juu ya data) ---------- */
+var _initPrev=window.initApp;
+window.initApp=function(user){
+  var self=this,args=arguments;
+  var go=function(){ return _initPrev.apply(self,args); };
+  try{
+    if(!isSuperAdmin&&!isMexEmployee&&currentTenantId&&typeof preloadLargeDataFromIDB==='function'){
+      preloadLargeDataFromIDB().then(go,go);
+      return;
+    }
+  }catch(e){}
+  return go();
+};
+
+/* ---------- 2. lsSet: storage ikijaa, bado tuma Supabase ---------- */
+window.lsSet=function(key,val){
+  try{ localStorage.setItem(key,JSON.stringify(val)); }
+  catch(e){ toast('⚠ Hifadhi ya simu imejaa — data inatumwa cloud','warning'); }
+  try{ scheduleSupabasePush(key,val); }catch(e2){}
+  return {ok:true};
+};
+
+/* ---------- 3. Weka updated_at kwenye kila upsert (ili simu nyingine zione mabadiliko) ---------- */
+var LT=['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'].map(function(k){return 'mex_'+k;});
+function wrapUpd(){
+  var c=window.supabaseClient;
+  if(!c||c.__mexUpd) return false;
+  c.__mexUpd=true;
+  var of=c.from.bind(c);
+  c.from=function(table){
+    var q=of(table);
+    if(LT.indexOf(table)===-1||!q||typeof q.upsert!=='function') return q;
+    var ou=q.upsert.bind(q);
+    q.upsert=function(rows,opts){
+      if(Array.isArray(rows)){
+        var now=new Date().toISOString();
+        rows=rows.map(function(r){
+          if(r&&!r.updated_at){ var c2={}; for(var k in r) c2[k]=r[k]; c2.updated_at=now; return c2; }
+          return r;
+        });
+      }
+      return ou(rows,opts);
+    };
+    return q;
+  };
+  return true;
+}
+var _wt=setInterval(function(){ if(wrapUpd()) clearInterval(_wt); },800);
+
+/* ---------- 4. Namba ya simu ya deni isipotee (Data Lock iliifuta) ---------- */
+var _ss=window.submitSale;
+window.submitSale=function(e){
+  var inp=document.getElementById('patchDebtorPhone');
+  var ph=inp?String(inp.value||'').trim():'';
+  var before=getTenantData('sales',[]).length;
+  var r=_ss.apply(this,arguments);
+  try{
+    if(ph){
+      var s=getTenantData('sales',[]);
+      if(s.length>before){
+        var last=s[s.length-1];
+        if(last&&last.paid===false&&!last.debtorPhone){
+          last.debtorPhone=ph;
+          persistSales(s);
+          setTimeout(function(){ try{softRefreshCurrentView(true);}catch(x){} },150);
+        }
+      }
+    }
+  }catch(err){ console.warn('[phone]',err); }
+  return r;
+};
+
+/* ---------- 5. Malipo ya sehemu yaingie Payment History ---------- */
+var _sp=window.submitPartialPayment;
+window.submitPartialPayment=function(e,saleId){
+  var s0=findSale(saleId);
+  var before=s0?Number(s0.amountPaid||0):0;
+  var total=s0?Number(s0.totalPrice||0):0;
+  var r=_sp.apply(this,arguments);
+  try{
+    var s1=findSale(saleId);
+    var paidNow=s1?Number(s1.amountPaid||0)-before:0;
+    if(s1&&paidNow>0){
+      var cu=getCurrentUser();
+      var log=getTenantData('payment_log',[]); if(!Array.isArray(log)) log=[];
+      var h=Array.isArray(s1.paymentHistory)?s1.paymentHistory:[];
+      var last=h.length?h[h.length-1]:{};
+      var pr=getProduct(s1.productId);
+      log.push({
+        id:uid(),saleId:Number(s1.id),customerName:s1.customer||'Unknown',debtorPhone:s1.debtorPhone||'',
+        productName:pr?pr.name:'—',amount:paidNow,method:last.method||'Cash',
+        balanceBefore:Math.max(0,total-before),balanceAfter:Math.max(0,total-Number(s1.amountPaid||0)),
+        paidBy:cu?cu.id:null,paidByName:cu?(cu.fullName||cu.username||'—'):'—',paidByRole:cu?cu.role:'—',
+        store:s1.store||'—',saleDate:Number(s1.date)||Date.now(),timestamp:Date.now()
+      });
+      setTenantData('payment_log',log);
+    }
+  }catch(err){ console.warn('[paylog]',err); }
+  return r;
+};
+
+/* ---------- 6. Futa sale/deni: audit ya Deleted Debts + owner aweze kufuta zilizolockwa ---------- */
+function wrapDelete(name,isDebt){
+  var prev=window[name];
+  window[name]=function(id){
+    var s=findSale(id), cu=getCurrentUser(), relock=false;
+    var wasDel=!!(s&&s.deleted===true);
+    if(s&&s.locked===true&&cu&&cu.role==='owner'&&!isSuperAdmin){ s.locked=false; relock=true; }  // owner tu
+    var r=prev.apply(this,arguments);
+    try{
+      var s2=findSale(id);
+      if(relock&&s2&&s2.deleted!==true) s2.locked=true;     // aliughairi, rudisha lock
+      if(isDebt&&s2&&s2.deleted===true&&!wasDel){
+        var pr=getProduct(s2.productId);
+        var log=getTenantData('deleted_debts',[]); if(!Array.isArray(log)) log=[];
+        log.push({
+          id:uid(),saleId:Number(s2.id),customerName:s2.customer||'Unknown',debtorPhone:s2.debtorPhone||'',
+          productName:pr?pr.name:'—',quantity:Number(s2.quantity)||0,totalPrice:Number(s2.totalPrice)||0,
+          amountPaid:Number(s2.amountPaid)||0,store:s2.store||'—',saleDate:Number(s2.date)||Date.now(),
+          deletedBy:cu?cu.id:null,deletedByName:cu?(cu.fullName||cu.username||'—'):'—',
+          deletedByStore:cu?(cu.store||'—'):'—',deletedByRole:cu?(cu.role||'—'):'—',timestamp:Date.now()
+        });
+        setTenantData('deleted_debts',log);
+      }
+    }catch(err){ console.warn('[del]',err); }
+    return r;
+  };
+}
+wrapDelete('deleteSale',false);
+wrapDelete('deleteDebt',true);
+
+/* ---------- 7. Best Sellers / Dead Stock zisihesabu sales zilizofutwa ---------- */
+window.getProductSalesStats=function(){
+  if(isSuperAdmin||isMexEmployee) return {bestSellers:[],deadStock:[],allStats:{}};
+  var products=getFilteredProducts(), sales=getTenantData('sales',[]), stats={}, i;
+  for(i=0;i<products.length;i++) stats[products[i].id]={product:products[i],qtySold:0,revenue:0,txCount:0};
+  for(i=0;i<sales.length;i++){
+    var s=sales[i];
+    if(!s||!s.productId||s.deleted===true) continue;
+    if(!stats[s.productId]) stats[s.productId]={product:{id:s.productId,name:'Unknown',price:s.unitPrice||0,store:s.store||''},qtySold:0,revenue:0,txCount:0};
+    stats[s.productId].qtySold+=Number(s.piecesDeducted)||Number(s.quantity)||0;
+    stats[s.productId].revenue+=Number(s.totalPrice)||0;
+    stats[s.productId].txCount+=1;
+  }
+  var arr=[]; for(var k in stats){ if(stats.hasOwnProperty(k)) arr.push(stats[k]); }
+  var best=arr.filter(function(x){return x.qtySold>0;}).sort(function(a,b){return b.qtySold-a.qtySold;});
+  var dead=arr.filter(function(x){return x.qtySold===0;}).sort(function(a,b){return (a.product.name||'').localeCompare(b.product.name||'');});
+  return {bestSellers:best,deadStock:dead,allStats:stats};
+};
+
+/* ---------- 8. Carton Log: rekebisha `t` iliyofunikwa ---------- */
+window.viewInventoryTransactions=function(){
+  var txs=getTenantData(INV_TRANSACTIONS_KEY,[]);
+  if(!Array.isArray(txs)) txs=[];
+  txs=txs.filter(function(x){return x&&(x.type==='open_carton'||x.type==='pack_carton');})
+         .sort(function(a,b){return b.timestamp-a.timestamp;}).slice(0,200);
+  var ov=document.getElementById('modalOverlay'),bx=document.getElementById('modalBox');
+  bx.style.padding='';bx.style.overflow='';bx.style.borderRadius='';bx.style.maxWidth='720px';
+  var html='<h3><i class="fas fa-box-open" style="color:var(--carton-ink);"></i> Carton Operations Log ('+txs.length+')</h3>';
+  if(!txs.length){
+    html+='<div class="empty-state" style="padding:40px 20px;"><i class="fas fa-box-open" style="font-size:2.5rem;"></i><h3>No operations yet</h3><p>Open or pack cartons to see them here.</p></div>';
+  }else{
+    html+='<div style="max-height:60vh;overflow-y:auto;">';
+    for(var i=0;i<txs.length;i++){
+      var tx=txs[i], isOpen=tx.type==='open_carton';
+      var title=isOpen?('Opened '+tx.cartonsOpened+' carton'+(tx.cartonsOpened>1?'s':'')+' → +'+tx.piecesAdded+' pieces')
+                      :('Packed '+tx.cartonsPacked+' carton'+(tx.cartonsPacked>1?'s':'')+' from '+tx.piecesUsed+' pieces');
+      html+='<div class="tx-row"><div class="tx-icon '+(isOpen?'open':'pack')+'"><i class="fas '+(isOpen?'fa-box-open':'fa-box')+'"></i></div>'
+        +'<div class="tx-body"><div class="tx-title">'+escapeHtml(tx.productName||'—')+'</div><div class="tx-meta">'+title+' · by '+escapeHtml(tx.byName||'—')+(tx.store?' · '+escapeHtml(tx.store):'')+'</div></div>'
+        +'<div class="tx-time">'+fmtDateTime(tx.timestamp)+'</div></div>';
+    }
+    html+='</div>';
+  }
+  html+='<div class="form-actions" style="margin-top:16px;justify-content:flex-end;"><button class="btn btn-secondary" onclick="closeModal()">'+t('btn_close')+'</button></div>';
+  bx.innerHTML=html; ov.classList.add('show'); document.body.classList.add('modal-open');
+};
+
+/* ---------- 9. Branches: <thead> bila <tr> ---------- */
+if(typeof views.branches==='function'){
+  var _vb=views.branches;
+  views.branches=function(){
+    var h=_vb.apply(this,arguments);
+    return String(h).replace('<thead><th>','<thead><tr><th>').replace('<th></th></thead>','<th></th></tr></thead>');
+  };
+}
+
+/* ---------- 10. Export backup (kinga ya mwisho) + kitufe kwenye Data Verification ---------- */
+window.exportSalesBackup=function(){
+  if(!currentTenantId){ toast('Ingia kwanza','warning'); return; }
+  var data={
+    exportedAt:new Date().toISOString(),tenant:currentTenantId,
+    sales:getTenantData('sales',[]),products:getTenantData('products',[]),
+    expenses:getTenantData('expenses',[]),payment_log:getTenantData('payment_log',[]),
+    deleted_debts:getTenantData('deleted_debts',[])
+  };
+  var blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='mex-backup-'+fmtDateInput(Date.now())+'.json';
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ try{URL.revokeObjectURL(a.href);a.remove();}catch(e){} },1500);
+  toast('✅ Backup imepakuliwa ('+data.sales.length+' sales)','success');
+};
+if(typeof views.dataVerification==='function'){
+  var _dv=views.dataVerification;
+  views.dataVerification=function(){
+    var h=_dv.apply(this,arguments);
+    return String(h).replace('<button class="btn btn-secondary btn-icon" onclick="uploadNowDV()">',
+      '<button class="btn btn-secondary btn-icon" onclick="exportSalesBackup()"><i class="fas fa-file-export"></i> Export backup</button><button class="btn btn-secondary btn-icon" onclick="uploadNowDV()">');
+  };
+}
+
+console.log('%c✅ Final patch: data safety + bug fixes','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
