@@ -10826,6 +10826,388 @@ if(typeof views.dataVerification==='function'){
 console.log('%c✅ Final patch: data safety + bug fixes','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: STOCK INTEGRITY + INVENTORY PRO ============
+(function(){
+'use strict';
+
+var KEYS=LARGE_DATA_KEYS.slice();
+var LAST={},EDITS={};
+function toast(m,t){try{showToast(m,t||'info');}catch(e){}}
+function clone(o){return JSON.parse(JSON.stringify(o));}
+function sig(o){try{return JSON.stringify(o,function(k,v){return k==='updatedAt'?undefined:v;});}catch(e){return '';}}
+function isOwned(fk){
+  if(!currentTenantId||typeof fk!=='string')return false;
+  if(fk.indexOf('sb_tenant_'+currentTenantId+'_')!==0)return false;
+  for(var i=0;i<KEYS.length;i++){if(fk.slice(-(KEYS[i].length+1))==='_'+KEYS[i])return true;}
+  return false;
+}
+function seed(fk,arr){
+  var m={};
+  for(var i=0;i<arr.length;i++){var it=arr[i];if(it&&it.id!=null)m[String(it.id)]=sig(it);}
+  LAST[fk]={arr:arr,map:m};
+}
+
+/* ---------- 1. Kila rekodi iliyobadilishwa ipewe muda (updatedAt) ---------- */
+var _gl=window.getLargeData;
+window.getLargeData=function(fk,def){
+  var arr=_gl.apply(this,arguments);
+  try{
+    if(isOwned(fk)&&Array.isArray(arr)){
+      var L=LAST[fk];
+      if(!L||L.arr!==arr)seed(fk,arr);      // baseline kabla ya mabadiliko yoyote
+    }
+  }catch(e){}
+  return arr;
+};
+
+var _sl=window.setLargeData;
+window.setLargeData=function(fk,val){
+  try{
+    if(isOwned(fk)&&Array.isArray(val)){
+      var L=LAST[fk];
+      if(!L){seed(fk,val);}
+      else{
+        var now=Date.now(),nm={},ed=EDITS[fk]||(EDITS[fk]={}),n=0;
+        for(var i=0;i<val.length;i++){
+          var it=val[i];if(!it||it.id==null)continue;
+          var id=String(it.id),s=sig(it);nm[id]=s;
+          if(L.map[id]!==s){it.updatedAt=now;ed[id]=clone(it);n++;}
+        }
+        LAST[fk]={arr:val,map:nm};
+        if(n&&Object.keys(ed).length>2500){
+          var cut=now-30*60000;
+          Object.keys(ed).forEach(function(k){if((ed[k].updatedAt||0)<cut)delete ed[k];});
+        }
+      }
+    }
+  }catch(e){console.warn('[stamp]',e);}
+  return _sl.apply(this,arguments);
+};
+
+/* ---------- 2. Linganisha: rekodi mpya zaidi ya simu haishindwi na nakala ya zamani ---------- */
+function reconcile(fk,cands,addMissing){
+  var cur=_largeDataCache[fk];
+  if(!Array.isArray(cur)||!cands)return 0;
+  var idx={},n=0;
+  cur.forEach(function(it,i){if(it&&it.id!=null)idx[String(it.id)]=i;});
+  Object.keys(cands).forEach(function(id){
+    var rec=cands[id],ru=Number(rec.updatedAt)||0;
+    if(!ru)return;
+    var i=idx[id];
+    if(i===undefined){if(addMissing){cur.push(clone(rec));n++;}return;}
+    if((Number(cur[i].updatedAt)||0)<ru){cur[i]=clone(rec);n++;}
+  });
+  if(n){
+    seed(fk,cur);
+    try{dbSet(STORES.json,'lg_'+fk,cur).catch(function(){});}catch(e){}
+    try{syncLargeDataToSupabase(fk,cur);}catch(e){}      // itumwe Supabase
+  }
+  return n;
+}
+function snapshotNow(){
+  var out={};
+  KEYS.forEach(function(k){
+    var fk='sb_tenant_'+currentTenantId+'_'+k,c={};
+    (_largeDataCache[fk]||[]).forEach(function(it){
+      if(it&&it.id!=null&&Number(it.updatedAt)>0)c[String(it.id)]=it;
+    });
+    out[fk]=c;
+  });
+  return out;
+}
+function afterFix(total){
+  if(!total)return;
+  try{updateLowStockBadge();updateDebtsBadge();updateRestockedBadge();}catch(e){}
+  try{softRefreshCurrentView(true);}catch(e){}
+}
+
+var _load=window.loadLargeDataFromSupabase;
+window.loadLargeDataFromSupabase=function(){
+  var snap=currentTenantId?snapshotNow():null;
+  var p=_load.apply(this,arguments);
+  return Promise.resolve(p).then(function(r){
+    try{
+      if(snap){
+        var total=0;
+        Object.keys(snap).forEach(function(fk){
+          var c=snap[fk],ed=EDITS[fk]||{};
+          Object.keys(ed).forEach(function(id){
+            if(!c[id]||(Number(ed[id].updatedAt)||0)>(Number(c[id].updatedAt)||0))c[id]=ed[id];
+          });
+          total+=reconcile(fk,c,false);
+        });
+        afterFix(total);
+        if(total)console.log('%c🔧 Stock/rekodi '+total+' zimerejeshwa (zilikuwa mpya kuliko cloud)','background:#10b981;color:#fff;padding:2px 8px;');
+      }
+    }catch(e){console.warn('[reconcile load]',e);}
+    return r;
+  });
+};
+
+var _pre=window.preloadLargeDataFromIDB;
+window.preloadLargeDataFromIDB=function(){
+  var snap=currentTenantId?snapshotNow():null;
+  return Promise.resolve(_pre.apply(this,arguments)).then(function(r){
+    try{
+      if(snap){
+        var total=0;
+        Object.keys(snap).forEach(function(fk){total+=reconcile(fk,snap[fk],true);});
+        afterFix(total);
+      }
+    }catch(e){console.warn('[reconcile preload]',e);}
+    return r;
+  });
+};
+
+var _reset=window.resetAllAppState;
+window.resetAllAppState=function(){LAST={};EDITS={};return _reset.apply(this,arguments);};
+
+/* ---------- 3. Kuongeza/kupunguza stock: hifadhi → thibitisha → ndipo andika restock log ---------- */
+function findProd(ps,pid){
+  for(var i=0;i<ps.length;i++){if(ps[i]&&Number(ps[i].id)===Number(pid))return ps[i];}
+  return null;
+}
+function guard(pid,delta,ts){
+  [5000,20000].forEach(function(ms){
+    setTimeout(function(){
+      try{
+        if(!currentTenantId)return;
+        var ps=getTenantData('products',[]),p=findProd(ps,pid);
+        if(!p)return;
+        if((Number(p.updatedAt)||0)<ts){          // badiliko letu lilifutwa na nakala ya zamani
+          p.quantity=Math.max(0,(Number(p.quantity)||0)+delta);
+          persistProducts(ps);
+          toast('🔧 Stock ya '+p.name+' imerekebishwa','warning');
+          try{softRefreshCurrentView(true);updateLowStockBadge();}catch(e){}
+        }
+      }catch(e){}
+    },ms);
+  });
+}
+window.applyStockChange=function(pid,delta,logType){
+  var ts=Date.now();
+  var ps=getTenantData('products',[]);
+  var p=findProd(ps,pid);
+  if(!p)return {ok:false,msg:'Bidhaa haikupatikana'};
+  var before=Number(p.quantity)||0,after=Math.max(0,before+delta);
+  p.quantity=after;
+  persistProducts(ps);
+  var chk=findProd(getTenantData('products',[]),pid);
+  if(!chk||Number(chk.quantity)!==after){
+    if(chk){chk.quantity=after;persistProducts(getTenantData('products',[]));}
+    chk=findProd(getTenantData('products',[]),pid);
+    if(!chk||Number(chk.quantity)!==after)return {ok:false,msg:'Imeshindwa kuhifadhi'};
+  }
+  try{
+    var u=getCurrentUser();
+    logInventoryTransaction({
+      id:uid(),productId:p.id,productName:p.name,
+      type:logType||(delta>0?'stock_added':'stock_reduced'),
+      adjust:after-before,newQty:after,
+      by:u?u.id:null,byName:u?(u.fullName||u.username):'System',store:p.store||'',timestamp:Date.now()
+    });
+  }catch(e){console.warn('[log]',e);}
+  guard(pid,after-before,ts);
+  return {ok:true,name:p.name,before:before,after:after};
+};
+window.submitStockAdjust=function(e,pid){
+  if(e&&e.preventDefault)e.preventDefault();
+  try{
+    if(!window.canAddInventory()){toast('⚠ Huna ruhusa ya "Add Products"','error');return;}
+    var adj=parseInt(new FormData(e.target).get('adjust'),10);
+    if(isNaN(adj)||adj===0){toast('⚠ Andika namba sahihi (si 0)','warning');return;}
+    var r=applyStockChange(pid,adj);
+    if(!r.ok){toast('❌ '+r.msg,'error');return;}
+    closeModal();
+    toast('✅ '+r.name+': '+r.before+' → '+r.after,'success');
+    try{updateLowStockBadge();updateRestockedBadge();}catch(x){}
+    var ls=document.getElementById('lowStockModal');
+    if(ls&&ls.classList.contains('show')&&typeof renderLowStockRows==='function')renderLowStockRows();
+    var a=document.querySelector('.sidebar-nav .nav-item.active');
+    if(a&&typeof views[a.dataset.view]==='function'){
+      var area=document.getElementById('contentArea'),sp=area.scrollTop;
+      area.innerHTML=views[a.dataset.view]();area.scrollTop=sp;
+      setTimeout(function(){try{hydrateMedia();}catch(x){}},20);
+    }
+  }catch(err){console.error(err);toast('❌ '+(err&&err.message||err),'error');}
+};
+
+/* ---------- 4. INVENTORY PRO ---------- */
+var INV_FILTER='all';
+function invMatch(x){
+  var tp=productTotalPieces(x);
+  if(INV_FILTER==='low')return tp>0&&tp<=LOW_STOCK_THRESHOLD;
+  if(INV_FILTER==='out')return tp<=0;
+  if(INV_FILTER==='exp'){var ei=getExpiryInfo(x.expiryDate);return ei.expired||(ei.daysLeft!==null&&ei.daysLeft<=30);}
+  return true;
+}
+function invStats(){
+  var ps=getFilteredProducts(),s={all:ps.length,low:0,out:0,exp:0,units:0,cost:0,retail:0};
+  ps.forEach(function(x){
+    var tp=productTotalPieces(x);
+    s.units+=tp;s.cost+=tp*(Number(x.cost)||0);s.retail+=tp*(Number(x.price)||0);
+    if(tp<=0)s.out++;else if(tp<=LOW_STOCK_THRESHOLD)s.low++;
+    var ei=getExpiryInfo(x.expiryDate);
+    if(ei.expired||(ei.daysLeft!==null&&ei.daysLeft<=30))s.exp++;
+  });
+  return s;
+}
+function chipsHtml(s){
+  var d=[['all','Zote',s.all],['low','Zinaisha',s.low],['out','Zimeisha',s.out],['exp','Expiry',s.exp]];
+  return '<div class="status-tabs" id="invChips">'+d.map(function(c){
+    return '<button class="status-tab'+(INV_FILTER===c[0]?' active':'')+'" data-f="'+c[0]+'" onclick="setInvFilter(\''+c[0]+'\')">'+c[1]+' <span class="tab-count">'+c[2]+'</span></button>';
+  }).join('')+'</div>';
+}
+function proBar(){
+  var s=invStats();
+  return '<div class="stats-grid">'
+   +'<div class="stat-card"><div class="stat-label">Bidhaa</div><div class="stat-value primary">'+s.all+'</div></div>'
+   +'<div class="stat-card"><div class="stat-label">Jumla ya vipande</div><div class="stat-value primary-light">'+s.units.toLocaleString()+'</div></div>'
+   +'<div class="stat-card"><div class="stat-label">Thamani (cost)</div><div class="stat-value primary-dark">'+fmtMoney(s.cost)+'</div></div>'
+   +'<div class="stat-card"><div class="stat-label">Thamani (mauzo)</div><div class="stat-value primary">'+fmtMoney(s.retail)+'</div></div>'
+   +'</div>'
+   +'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">'
+   +chipsHtml(s)
+   +'<button class="btn btn-secondary btn-sm btn-icon" onclick="openStockAudit()"><i class="fas fa-clipboard-check"></i> Stock Check</button></div>';
+}
+var _vi=views.inventory;
+views.inventory=function(){
+  var h=_vi.apply(this,arguments);
+  if(isSuperAdmin||isMexEmployee)return h;
+  return String(h).replace('<div class="inventory-search-wrap">',proBar()+'<div class="inventory-search-wrap">');
+};
+var _ph=window.pagerHtml;
+window.pagerHtml=function(k,total){
+  if(k==='inventory')return '<div class="pager-bar"><span class="pager-info" id="invCount">'+total+' bidhaa</span></div>';
+  return _ph.apply(this,arguments);
+};
+window.setInvFilter=function(f){
+  INV_FILTER=f;
+  var tb=document.getElementById('inventoryTableBody');
+  if(tb)tb.innerHTML=buildInventoryRowsHtml();
+  var chips=document.querySelectorAll('#invChips .status-tab');
+  for(var i=0;i<chips.length;i++)chips[i].classList.toggle('active',chips[i].dataset.f===f);
+  var c=document.getElementById('invCount');
+  if(c)c.textContent=(window.__invShown||0)+' bidhaa';
+};
+
+window.buildInventoryRowsHtml=function(){
+  if(isSuperAdmin||isMexEmployee)return '';
+  var ce=canManageInventory(),cd=canDeleteInventory();
+  var p=getFilteredProducts().filter(function(x){return x&&invMatch(x);});
+  var q=String(inventorySearchTerm||'').trim().toLowerCase();
+  if(q)p=p.filter(function(x){
+    return [x.name,x.barcode,x.category,x.store].some(function(v){return String(v||'').toLowerCase().indexOf(q)!==-1;});
+  });
+  p.sort(function(a,b){
+    var ca=Number(a.createdAt||a.id||0),cb=Number(b.createdAt||b.id||0);
+    return cb!==ca?cb-ca:String(a.name||'').localeCompare(String(b.name||''));
+  });
+  window.__invShown=p.length;
+  var list=p.slice(0,1500),rows='';
+  for(var j=0;j<list.length;j++){
+    var x=list[j],tp=productTotalPieces(x),id=x.id;
+    var dot='<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+(tp<=0?'var(--accent-danger)':tp<=LOW_STOCK_THRESHOLD?'var(--accent-3)':'var(--accent-4)')+';"></span>';
+    var ei=getExpiryInfo(x.expiryDate);
+    var exp=ei.badge?'<span class="badge badge-danger" style="font-size:.66rem;font-weight:800;">'+ei.label+'</span>':'<span style="color:'+ei.color+';font-weight:600;font-size:.78rem;">'+escapeHtml(ei.label)+'</span>';
+    var bc=x.barcode?'<div style="font-size:.68rem;color:var(--text-muted);font-family:monospace;margin-top:2px;"><i class="fas fa-barcode"></i> '+escapeHtml(x.barcode)+'</div>'
+      :(ce?'<div style="font-size:.68rem;color:var(--accent-3);font-weight:700;margin-top:3px;cursor:pointer;" onclick="quickAddBarcode(\''+id+'\')"><i class="fas fa-plus-circle"></i> '+t('inv_add_barcode')+'</div>':'<div style="font-size:.68rem;color:var(--text-muted);margin-top:2px;">—</div>');
+    var stock='<div class="inv-stock-cell"><div class="isc-main">'+tp+'</div>';
+    if(productHasCarton(x)){
+      stock+='<div class="isc-sub"><i class="fas fa-box"></i> '+Number(x.cartonQty||0)+' ctn × '+Number(x.cartonSize||0)+'</div>';
+      stock+='<div class="isc-sub"><i class="fas fa-cube"></i> '+Number(x.quantity||0)+' pcs</div>';
+    }
+    stock+='</div>';
+    var acts=[];
+    if(ce)acts.push('<button class="btn btn-primary btn-xs" onclick="openEditProductModal(\''+id+'\')" title="Edit"><i class="fas fa-edit"></i></button>');
+    if(ce)acts.push('<button class="btn btn-success btn-xs" onclick="adjustStock(\''+id+'\')" title="Ongeza stock">+</button>');
+    if(productHasCarton(x)&&ce){
+      acts.push('<button class="btn btn-xs" onclick="var r=openCartonForProduct(\''+id+'\',1);if(r.ok){showToast(\'📦 Carton opened\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Open Carton" style="background:var(--carton-ink)!important;color:#fff!important;"><i class="fas fa-box-open"></i></button>');
+      acts.push('<button class="btn btn-xs" onclick="var r=packCartonForProduct(\''+id+'\',1);if(r.ok){showToast(\'📦 Carton packed\',\'success\');}else{showToast(r.msg||\'Failed\',\'error\');}navigate(\'inventory\');" title="Pack Carton" style="background:#6366f1!important;color:#fff!important;"><i class="fas fa-box"></i></button>');
+    }
+    if(cd)acts.push('<button class="btn btn-danger btn-xs" onclick="deleteProduct(\''+id+'\')" title="Delete">×</button>');
+    rows+='<tr><td>'+(x.image?'<img class="inv-thumb" src="'+x.image+'" alt="" loading="lazy" decoding="async"/>':'<div class="inv-thumb-empty"><i class="fas fa-box"></i></div>')+'</td>'
+      +'<td><strong>'+escapeHtml(x.name)+'</strong>'+bc+'</td>'
+      +'<td><span class="badge badge-info" style="font-size:.68rem;">'+escapeHtml(x.store||'--')+'</span></td>'
+      +'<td>'+escapeHtml(x.category||'General')+'</td>'
+      +'<td>'+fmtMoney(x.price)+(productHasCarton(x)?'<div style="font-size:.66rem;color:var(--carton-ink);font-weight:700;margin-top:2px;"><i class="fas fa-box"></i> '+fmtMoney(x.cartonPrice||0)+'/ctn</div>':'')+'</td>'
+      +'<td>'+fmtMoney(x.cost)+'</td><td>'+stock+'</td><td>'+exp+'</td><td>'+dot+'</td>'
+      +'<td>'+(acts.length?acts.join(' '):'<span class="text-muted text-sm">View</span>')+'</td></tr>';
+  }
+  if(p.length>1500)rows+='<tr class="empty-row"><td colspan="10">Zinaonyeshwa 1,500 za kwanza — tumia search kuona zingine</td></tr>';
+  return rows||'<tr class="empty-row"><td colspan="10">'+(q?'Hakuna bidhaa inayolingana na "'+escapeHtml(inventorySearchTerm)+'"':'Hakuna bidhaa')+'</td></tr>';
+};
+
+/* ---------- 5. Stock Check: bidhaa zilizoongezwa lakini idadi haikuongezeka (makadirio) ---------- */
+function auditList(){
+  var txs=getTenantData(INV_TRANSACTIONS_KEY,[]);if(!Array.isArray(txs))txs=[];
+  var sales=getTenantData('sales',[]);
+  var trs=getTenantData(TRANSFERS_KEY_SUFFIX,[]);if(!Array.isArray(trs))trs=[];
+  var latest={};
+  txs.forEach(function(x){
+    if(x&&x.type==='stock_added'&&x.newQty!=null){
+      var k=String(x.productId);
+      if(!latest[k]||x.timestamp>latest[k].timestamp)latest[k]=x;
+    }
+  });
+  var out=[];
+  getFilteredProducts().forEach(function(p){
+    var tx=latest[String(p.id)];if(!tx)return;
+    var T=tx.timestamp,exp=Number(tx.newQty)||0;
+    sales.forEach(function(s){
+      if(s&&!s.deleted&&Number(s.productId)===Number(p.id)&&s.date>T&&s.unit!=='carton')
+        exp-=Number(s.piecesDeducted)||Number(s.quantity)||0;
+    });
+    txs.forEach(function(x){
+      if(!x||Number(x.productId)!==Number(p.id)||x.timestamp<=T)return;
+      if(x.type==='pack_carton')exp-=Number(x.piecesUsed)||0;
+      else if(x.type==='open_carton')exp+=Number(x.piecesAdded)||0;
+      else if(x.type==='stock_reduced'||x.type==='stock_repair')exp+=Number(x.adjust)||0;
+    });
+    trs.forEach(function(x){
+      if(x&&Number(x.productId)===Number(p.id)&&x.date>T&&normStore(x.fromBranch)===normStore(p.store))
+        exp-=Number(x.quantity)||0;
+    });
+    var missing=exp-(Number(p.quantity)||0);
+    if(missing>0)out.push({p:p,tx:tx,exp:exp,missing:missing});
+  });
+  return out;
+}
+window.openStockAudit=function(){
+  var list=auditList();
+  var ov=document.getElementById('modalOverlay'),bx=document.getElementById('modalBox');
+  bx.style.padding='';bx.style.overflow='';bx.style.borderRadius='';bx.style.maxWidth='760px';
+  var h='<h3><i class="fas fa-clipboard-check" style="color:var(--accent-1);"></i> Stock Check ('+list.length+')</h3>'
+   +'<div style="background:rgba(59,130,246,.08);border-left:3px solid #3b82f6;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:.8rem;color:var(--text-secondary);">'
+   +'Inalinganisha restock ya mwisho ya kila bidhaa na idadi ya sasa (ikizingatia mauzo, carton na transfer baada yake). Ni <strong>makadirio</strong> — kama ulibadilisha idadi kwa Edit kwa makusudi, usirekebishe.</div>';
+  if(!list.length){
+    h+='<div class="empty-state" style="padding:30px;"><i class="fas fa-check-circle" style="color:var(--accent-4);opacity:1;"></i><h3>Hakuna tofauti iliyoonekana</h3></div>';
+  }else{
+    h+='<div class="table-wrap" style="max-height:55vh;overflow-y:auto;"><table><thead><tr><th>Bidhaa</th><th>Restock</th><th>Inatarajiwa</th><th>Ipo sasa</th><th>Pungufu</th><th></th></tr></thead><tbody>';
+    list.forEach(function(r){
+      h+='<tr><td><strong>'+escapeHtml(r.p.name)+'</strong><div style="font-size:.66rem;color:var(--text-muted);">'+fmtDateTime(r.tx.timestamp)+'</div></td>'
+       +'<td>+'+Number(r.tx.adjust||0)+'</td><td>'+r.exp+'</td><td>'+(Number(r.p.quantity)||0)+'</td>'
+       +'<td><strong style="color:var(--accent-danger);">'+r.missing+'</strong></td>'
+       +'<td><button class="btn btn-success btn-xs" onclick="applyAuditFix(\''+r.p.id+'\','+r.missing+')">Rekebisha +'+r.missing+'</button></td></tr>';
+    });
+    h+='</tbody></table></div>';
+  }
+  h+='<div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">'+t('btn_close')+'</button></div>';
+  bx.innerHTML=h;ov.classList.add('show');document.body.classList.add('modal-open');
+};
+window.applyAuditFix=function(pid,n){
+  if(!canAddInventory()){toast('⚠ Huna ruhusa','error');return;}
+  var p=getProduct(pid);
+  if(!p||!confirm('Ongeza '+n+' kwenye "'+p.name+'"?\n\nSasa: '+(Number(p.quantity)||0)+' → '+((Number(p.quantity)||0)+Number(n))))return;
+  var r=applyStockChange(pid,Number(n),'stock_repair');
+  toast(r.ok?'✅ '+r.name+': '+r.before+' → '+r.after:'❌ '+r.msg,r.ok?'success':'error');
+  openStockAudit();
+  try{updateLowStockBadge();}catch(e){}
+};
+
+console.log('%c✅ Stock integrity + Inventory Pro active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
