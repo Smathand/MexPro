@@ -11420,6 +11420,44 @@ var tries=0,iv=setInterval(function(){
 console.log('%c✅ Low-end phone sync fix active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: AKAUNTI ZOTE ZIONE BIDHAA ZILEZILE ============
+(function(){
+'use strict';
+
+/* Weka true = kila mtumiaji wa kampuni aone bidhaa zote (sawa na mmiliki).
+   Weka false = tawi tu, lakini bidhaa zisizo na tawi ziaonekane kwa wote. */
+var SHOW_ALL_BRANCHES = true;
+
+function norm(s){ return String(s==null?'':s).trim().toLowerCase(); }
+
+window.getFilteredProducts = function(){
+  if(isSuperAdmin || isMexEmployee) return [];
+  var all = getTenantData('products', []);
+  if(!Array.isArray(all)) return [];
+  var u = getCurrentUser();
+  if(!u) return [];
+  if(u.role === 'owner' || SHOW_ALL_BRANCHES){
+    return all.filter(Boolean);
+  }
+  var names = getBranchNames();
+  var mine = norm(u.store);
+  var main = names.length ? norm(names[0]) : '';
+  return all.filter(function(x){
+    if(!x) return false;
+    var s = norm(x.store);
+    if(!s) return true;                 // bidhaa isiyo na tawi ionekane kwa wote
+    return s === mine || s === main;
+  });
+};
+
+try{
+  updateLowStockBadge();
+  softRefreshCurrentView(true);
+}catch(e){}
+
+console.log('%c✅ Bidhaa zinalingana kwa akaunti zote','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
