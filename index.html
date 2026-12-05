@@ -11208,6 +11208,218 @@ window.applyAuditFix=function(pid,n){
 console.log('%c✅ Stock integrity + Inventory Pro active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: SIMU DHAIFU — KUPAKUA DATA KWA UHAKIKA NA HARAKA ============
+(function(){
+'use strict';
+function toast(m,t){try{showToast(m,t||'info');}catch(e){}}
+
+/* ---------- 1. Products (stock) zipakuliwe kwanza, sales mwisho ---------- */
+(function(){
+  var order=['products','inv_transactions','expenses','transfers','statuses','punchHistory','sales'];
+  var rest=LARGE_DATA_KEYS.filter(function(k){return order.indexOf(k)===-1;});
+  var neu=order.filter(function(k){return LARGE_DATA_KEYS.indexOf(k)!==-1;}).concat(rest);
+  LARGE_DATA_KEYS.length=0;
+  neu.forEach(function(k){LARGE_DATA_KEYS.push(k);});
+})();
+
+/* ---------- 2. Timeout kwa kila request (isikwame milele) ---------- */
+function patchTimeout(){
+  var c=window.supabaseClient;
+  if(!c)return false;
+  if(c.__mexTO)return true;
+  c.__mexTO=true;
+  var r=c.rest;
+  if(!r||typeof r.fetch!=='function'||typeof AbortController==='undefined'){
+    console.warn('[LowEnd] timeout haikuwekwa (muundo wa supabase-js ni tofauti)');
+    return true;
+  }
+  var of=r.fetch;
+  r.fetch=function(url,opts){
+    opts=opts||{};
+    var ctl=new AbortController();
+    if(opts.signal){
+      if(opts.signal.aborted)ctl.abort();
+      else opts.signal.addEventListener('abort',function(){ctl.abort();});
+    }
+    var t=setTimeout(function(){ctl.abort();},40000);          // jibu lisipoanza ndani ya 40s
+    var o={};for(var k in opts)o[k]=opts[k];o.signal=ctl.signal;
+    return of.call(this,url,o).then(function(v){
+      clearTimeout(t);
+      setTimeout(function(){try{ctl.abort();}catch(e){}},90000); // mwili ukwame >90s → katisha
+      return v;
+    },function(e){clearTimeout(t);throw e;});
+  };
+  console.log('%c⏱ Request timeout imewashwa','background:#10b981;color:#fff;padding:2px 8px;');
+  return true;
+}
+
+/* ---------- 3. Snapshot nyepesi: bila __blob, na KV ya mabadiliko tu ---------- */
+var KV_CUR=0,KV_FULL=0,KV_TID=null;
+window.fetchCloudSnapshot=async function(tid){
+  tid=tid||getSessionTenantId()||currentTenantId;var sb=supabaseClient;
+  if(!sb)return [{data:[],error:null},{data:[],error:null},null,{data:[],error:null},{data:[],error:null}];
+  var since=Date.now()-AD_LIFETIME_MS;
+  var posts=await sb.from(TBL_POSTS).select('id,title,content,posted_by,poster_id,tenant_id,author_name,company_name,media_key,media_type,poster_key,image,promoted,promoted_until,promoted_at,views,likes_count,comments_count,timestamp').gte('timestamp',since).order('timestamp',{ascending:false}).limit(30);
+  var ids=(posts.data||[]).map(function(p){return p.id;});
+  var empty=Promise.resolve({data:[],error:null});
+  var now=Date.now();
+  var inc=KV_CUR>0&&KV_TID===tid&&(now-KV_FULL)<5*60000;       // kamili kila dakika 5
+  var cut=inc?new Date(KV_CUR-20*60000).toISOString():null;    // overlap ya dakika 20
+  var coreKv=sb.from(TBL_KV).select('key,value').in('key',['sb_tenants','sb_mex_employees','sb_member_earnings','sb_member_payments',USERNAME_INDEX_KEY]);
+  var allUsersQuery,allExpiryQuery;
+  if(isSuperAdmin){
+    allUsersQuery=sb.from(TBL_KV).select('key,value').like('key','sb_tenant_%_users');
+    allExpiryQuery=sb.from(TBL_KV).select('key,value').like('key','sb_tenant_%_subscription_expiry');
+  }else{allUsersQuery=empty;allExpiryQuery=empty;}
+  var followsQuery=sb.from(TBL_KV).select('key,value').like('key','sb_tenant_%_follows');
+  if(cut)followsQuery=followsQuery.gt('updated_at',cut);
+  var tenantDataQuery=empty;
+  if(tid){
+    tenantDataQuery=sb.from(TBL_KV).select('key,value').like('key','sb_tenant_'+tid+'_%').not('key','like','%__blob');
+    if(cut)tenantDataQuery=tenantDataQuery.gt('updated_at',cut);
+  }
+  var profQuery=sb.from(TBL_PROFILES).select('user_key,user_type,tenant_id,user_id,username,full_name,photo_key,bio,phone,email,social_whatsapp,social_instagram,social_facebook,social_tiktok,social_website,theme,updated_at');
+  if(_lastProfilePullTime>0){try{profQuery=profQuery.gte('updated_at',new Date(_lastProfilePullTime).toISOString());}catch(e){}}
+  var likesQuery=ids.length?sb.from(TBL_LIKES).select('*').in('post_id',ids):empty;
+  var commentsQuery=ids.length?sb.from(TBL_COMMENTS).select('*').in('post_id',ids):empty;
+  var r=await Promise.all([coreKv,allUsersQuery,allExpiryQuery,followsQuery,tenantDataQuery,profQuery,likesQuery,commentsQuery]);
+  _lastProfilePullTime=Date.now();
+  var err=r[0].error||r[1].error||r[2].error||r[3].error||r[4].error||null;
+  if(!err){KV_CUR=now;KV_TID=tid;if(!inc)KV_FULL=now;}
+  return [{data:[].concat(r[0].data||[],r[1].data||[],r[2].data||[],r[3].data||[],r[4].data||[]),error:err},r[5],posts,r[6],r[7]];
+};
+var _rs=window.resetAllAppState;
+window.resetAllAppState=function(){KV_CUR=0;KV_FULL=0;KV_TID=null;return _rs.apply(this,arguments);};
+
+/* ---------- 4. Realtime ya kampuni yako tu + stock/sales kwa haraka ---------- */
+var kt=null;
+function kick(){
+  clearTimeout(kt);
+  kt=setTimeout(function(){
+    if(document.visibilityState!=='visible'||!currentTenantId)return;
+    if(typeof window.__pullDelta==='function')window.__pullDelta();
+    else document.dispatchEvent(new Event('visibilitychange'));
+  },700);
+}
+function scopeRealtime(){
+  var sb=window.supabaseClient,tid=currentTenantId;
+  if(!sb||!tid||isSuperAdmin||isMexEmployee)return;
+  // ondoa channel ya KV isiyochujwa
+  for(var i=_realtimeChannels.length-1;i>=0;i--){
+    var ch=_realtimeChannels[i];
+    if(ch&&String(ch.topic||'').indexOf('mex_kv_realtime')!==-1){
+      try{sb.removeChannel(ch);}catch(e){}
+      _realtimeChannels.splice(i,1);
+    }
+  }
+  var suf=['users','role_permissions','categories','expense_categories','company','ceo','follows','sessions','payment_log','deleted_debts','product_edit_log','deletion_log','subscription_expiry'];
+  var keys=['sb_tenants','sb_mex_employees','sb_member_earnings','sb_member_payments',USERNAME_INDEX_KEY].concat(suf.map(function(s){return 'sb_tenant_'+tid+'_'+s;}));
+  try{
+    var kv=sb.channel('mex_kv_scoped').on('postgres_changes',
+      {event:'*',schema:'public',table:TBL_KV,filter:'key=in.('+keys.join(',')+')'},
+      function(p){
+        if(isInOwnWriteCooldown())return;
+        var row=p&&p.new;if(!row||!row.key)return;
+        if(!shouldSyncKey(row.key)||_pendingKVWrites[row.key])return;
+        try{if(row.value!=null)localStorage.setItem(row.key,JSON.stringify(row.value));}catch(e){}
+        if(/_sessions$/.test(row.key))return;      // heartbeat: usi-render skrini
+        scheduleSoftReRender();
+      }).subscribe();
+    _realtimeChannels.push(kv);
+  }catch(e){}
+  try{
+    var tf='tenant_id=eq.'+tid,tb=sb.channel('mex_tbl_'+tid);
+    ['mex_products','mex_inv_transactions','mex_sales'].forEach(function(t){
+      tb.on('postgres_changes',{event:'*',schema:'public',table:t,filter:tf},kick);
+    });
+    tb.subscribe();
+    _realtimeChannels.push(tb);
+  }catch(e){}
+}
+var _srt=window.setupRealtimeSync;
+window.setupRealtimeSync=function(){
+  var r=_srt.apply(this,arguments);
+  try{scopeRealtime();}catch(e){console.warn('[LowEnd] scopeRealtime',e);}
+  return r;
+};
+
+/* ---------- 5. Stock ionekane mara tu products zikipakuliwa (bila kusubiri sales) ---------- */
+var loadingNow=false,rt=null;
+var _ll=window.loadLargeDataFromSupabase;
+window.loadLargeDataFromSupabase=function(){
+  loadingNow=true;
+  return Promise.resolve(_ll.apply(this,arguments)).then(
+    function(r){loadingNow=false;return r;},
+    function(e){loadingNow=false;throw e;});
+};
+var _ds=window.dbSet;
+window.dbSet=function(store,key,val){
+  var p=_ds.apply(this,arguments);
+  if(loadingNow&&typeof key==='string'&&/^lg_sb_tenant_.+_(products|inv_transactions)$/.test(key)){
+    clearTimeout(rt);
+    rt=setTimeout(function(){
+      try{softRefreshCurrentView(false);updateLowStockBadge();updateRestockedBadge();}catch(e){}
+    },250);
+  }
+  return p;
+};
+
+/* ---------- 6. Saa ya server (kama inapatikana) + onyo la saa mbovu ---------- */
+var skew=0;
+function probeClock(){
+  try{
+    fetch(SUPABASE_URL+'/rest/v1/',{method:'HEAD',headers:{apikey:SUPABASE_PUBLISHABLE_KEY}}).then(function(r){
+      var d=r.headers.get('date');if(!d)return;
+      var s=Date.parse(d);if(isNaN(s))return;
+      skew=s-Date.now();
+      if(Math.abs(skew)>120000){
+        toast('⚠ Saa ya simu hii ina tofauti ya dakika '+Math.round(Math.abs(skew)/60000)+'. Washa "Automatic date & time" kwenye Settings ili data ifike kwa wakati.','warning');
+      }
+    }).catch(function(){});
+  }catch(e){}
+}
+var LT=['sales','products','expenses','punchHistory','transfers','statuses','inv_transactions'].map(function(k){return 'mex_'+k;});
+function wrapClock(){
+  var c=window.supabaseClient;
+  if(!c)return false;
+  if(c.__mexClk)return true;
+  c.__mexClk=true;
+  var of=c.from.bind(c);
+  c.from=function(table){
+    var q=of(table);
+    if(LT.indexOf(table)===-1||!q||typeof q.upsert!=='function')return q;
+    var ou=q.upsert.bind(q);
+    q.upsert=function(rows,opts){
+      if(Array.isArray(rows)&&Math.abs(skew)>5000){
+        var iso=new Date(Date.now()+skew).toISOString();
+        rows=rows.map(function(r){if(!r)return r;var c2={};for(var k in r)c2[k]=r[k];c2.updated_at=iso;return c2;});
+      }
+      return ou(rows,opts);
+    };
+    return q;
+  };
+  return true;
+}
+
+/* ---------- 7. Kagua mabadiliko ya stock kila sekunde 20 (app ikiwa wazi) ---------- */
+setInterval(function(){
+  if(document.visibilityState!=='visible'||navigator.onLine===false||!currentTenantId)return;
+  if(typeof window.__pullDelta==='function')window.__pullDelta();
+},20000);
+
+/* ---------- Washa vitu vinavyohitaji client ---------- */
+var tries=0,iv=setInterval(function(){
+  tries++;
+  if(window.supabaseClient){
+    var a=patchTimeout(),b=wrapClock();
+    if(a&&b){clearInterval(iv);setTimeout(probeClock,1500);}
+  }
+  if(tries>60)clearInterval(iv);
+},800);
+
+console.log('%c✅ Low-end phone sync fix active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
