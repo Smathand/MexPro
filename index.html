@@ -11458,6 +11458,251 @@ try{
 console.log('%c✅ Bidhaa zinalingana kwa akaunti zote','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
 })();
 // ============ PATCH END ============
+// ============ PATCH: STOCK GUARD + STOCK DOCTOR ============
+// Bandika HII mwisho kabisa wa <script>, baada ya patch ya "AKAUNTI ZOTE ZIONE BIDHAA ZILEZILE".
+// Inafanya:
+//  1. Inakumbuka stock ya mwisho ILIYOKUWA SAHIHI ya kila bidhaa (kwenye simu hii, IndexedDB).
+//  2. Bidhaa ikisoma 0 bila mauzo / transfer / edit / carton kuielezea kwa dakika 70+, inairudisha moja kwa moja
+//     (na kuandika "stock_repair" kwenye Inventory Log + toast).
+//  3. Bidhaa mpya yenye idadi inaandikwa kwenye log kama "initial_stock" (zamani haikuwa na rekodi yoyote).
+//  4. Kitufe cha "Stock Doctor" kwenye Inventory: kinaonyesha stock ya simu vs cloud vs IndexedDB kwa kila bidhaa
+//     iliyoonyesha 0, na kinaweza kuzirudisha kwa kubonyeza.
+(function(){
+'use strict';
+
+var nz={},nzTid=null,nzLoaded=false,saveT=null,firstSeen={},busy=false;
+var CONFIRM_MS=70000; // subiri dakika 70s ili mauzo ya simu nyingine yafike kwanza
+
+function toast(m,t){try{showToast(m,t||'info');}catch(e){}}
+function fkP(){return 'sb_tenant_'+currentTenantId+'_products';}
+function arr(k){var a=getTenantData(k,[]);return Array.isArray(a)?a:[];}
+function saveNz(){
+  clearTimeout(saveT);
+  var tid=nzTid,snap=nz;
+  saveT=setTimeout(function(){try{dbSet(STORES.json,'stock_nz_'+tid,snap).catch(function(){});}catch(e){}},1000);
+}
+function ensureTenant(){
+  if(nzTid===currentTenantId)return;
+  nzTid=currentTenantId;nz={};nzLoaded=false;firstSeen={};
+  var t=nzTid;
+  if(!t)return;
+  dbGet(STORES.json,'stock_nz_'+t).then(function(s){
+    if(nzTid!==t)return;
+    if(s&&typeof s==='object'){
+      Object.keys(s).forEach(function(id){if(!nz[id]||(nz[id].t||0)<(s[id].t||0))nz[id]=s[id];});
+    }
+    nzLoaded=true;
+  }).catch(function(){if(nzTid===t)nzLoaded=true;});
+}
+
+/* ---------- 1. Kumbuka stock ya mwisho isiyo sifuri kila products zinapohifadhiwa na mtumiaji ---------- */
+var _sl=window.setLargeData;
+window.setLargeData=function(fk,val){
+  var r=_sl.apply(this,arguments);
+  try{
+    if(currentTenantId&&fk===fkP()&&Array.isArray(val)){
+      ensureTenant();
+      var now=Date.now();
+      for(var i=0;i<val.length;i++){
+        var p=val[i];if(!p||p.id==null)continue;
+        var q=Number(p.quantity)||0;
+        if(q>0)nz[String(p.id)]={q:q,t:now};
+      }
+      saveNz();
+    }
+  }catch(e){console.warn('[StockGuard mirror]',e);}
+  return r;
+};
+
+/* ---------- 2. Bidhaa mpya: andika stock ya mwanzo kwenye log ---------- */
+var _sp=window.submitProduct;
+window.submitProduct=function(e){
+  var before={};
+  try{arr('products').forEach(function(p){if(p&&p.id!=null)before[String(p.id)]=1;});}catch(x){}
+  var r=_sp.apply(this,arguments);
+  try{
+    arr('products').forEach(function(p){
+      if(!p||p.id==null||before[String(p.id)])return;
+      var q=Number(p.quantity)||0;
+      if(q<=0)return;
+      var u=getCurrentUser();
+      logInventoryTransaction({id:uid(),productId:p.id,productName:p.name,type:'initial_stock',adjust:q,newQty:q,
+        by:u?u.id:null,byName:u?(u.fullName||u.username):'System',store:p.store||'',timestamp:Date.now()});
+    });
+  }catch(err){console.warn('[StockGuard initial]',err);}
+  return r;
+};
+
+/* ---------- 3. Hesabu stock inayotarajiwa ---------- */
+function txAnchor(p){
+  var best=null;
+  arr(INV_TRANSACTIONS_KEY).forEach(function(x){
+    if(!x||Number(x.productId)!==Number(p.id)||x.newQty==null)return;
+    if(['stock_added','stock_repair','stock_reduced','initial_stock'].indexOf(x.type)===-1)return;
+    if(!best||x.timestamp>best.timestamp)best=x;
+  });
+  return best?{q:Number(best.newQty)||0,t:best.timestamp,from:best.timestamp,src:'log'}:null;
+}
+function anchorOf(p){
+  var a=nz[String(p.id)],b=txAnchor(p),r=null;
+  if(a)r={q:a.q,t:a.t,from:a.t+3000,src:'mirror'};
+  if(b&&(!r||b.t>r.t))r=b;
+  return r;
+}
+function expectedOf(p,a){
+  var id=Number(p.id),exp=a.q,edited=false;
+  arr('sales').forEach(function(s){
+    if(s&&!s.deleted&&Number(s.productId)===id&&s.date>a.t&&s.unit!=='carton')
+      exp-=Number(s.piecesDeducted)||Number(s.quantity)||0;
+  });
+  arr(INV_TRANSACTIONS_KEY).forEach(function(x){
+    if(!x||Number(x.productId)!==id||x.timestamp<=a.from)return;
+    if(x.type==='pack_carton')exp-=Number(x.piecesUsed)||0;
+    else if(x.type==='open_carton')exp+=Number(x.piecesAdded)||0;
+    else if(x.type==='stock_added'||x.type==='stock_reduced'||x.type==='stock_repair')exp+=Number(x.adjust)||0;
+  });
+  arr(TRANSFERS_KEY_SUFFIX).forEach(function(x){
+    if(x&&Number(x.productId)===id&&x.date>a.from&&normStore(x.fromBranch)===normStore(p.store))
+      exp-=Number(x.quantity)||0;
+  });
+  arr('product_edit_log').forEach(function(x){
+    if(x&&Number(x.productId)===id&&x.timestamp>a.from&&Array.isArray(x.changes)&&
+       x.changes.some(function(c){return /quantity|carton/i.test(String(c.field));}))edited=true;
+  });
+  return {exp:exp,edited:edited};
+}
+function zeroProducts(){
+  return getFilteredProducts().filter(function(p){return p&&productTotalPieces(p)===0;});
+}
+function candidates(){
+  return zeroProducts().map(function(p){
+    var a=anchorOf(p);if(!a)return null;
+    var e=expectedOf(p,a);
+    if(e.edited||e.exp<=0)return null;
+    return {p:p,a:a,exp:e.exp};
+  }).filter(Boolean);
+}
+function doRestore(c){
+  if(typeof window.applyStockChange==='function')return window.applyStockChange(c.p.id,c.exp,'stock_repair');
+  return {ok:false,msg:'applyStockChange haipo'};
+}
+
+/* ---------- 4. Mlinzi (kila sekunde 15) ---------- */
+function tick(){
+  if(busy||!currentTenantId||isSuperAdmin||isMexEmployee||document.visibilityState!=='visible')return;
+  if(!_largeDataLoaded)return;                 // subiri cloud ipakuliwe yote (sales mwisho)
+  busy=true;
+  try{
+    ensureTenant();
+    if(!nzLoaded)return;
+    var now=Date.now();
+    getFilteredProducts().forEach(function(p){
+      var q=Number(p.quantity)||0;
+      if(q>0&&!nz[String(p.id)])nz[String(p.id)]={q:q,t:now};
+    });
+    var seen={},fixed=[];
+    candidates().forEach(function(c){
+      var id=String(c.p.id);seen[id]=1;
+      if(!firstSeen[id]){firstSeen[id]=now;return;}
+      if(now-firstSeen[id]<CONFIRM_MS)return;
+      var r=doRestore(c);
+      if(r&&r.ok){fixed.push(c.p.name+' → '+c.exp);delete firstSeen[id];}
+    });
+    Object.keys(firstSeen).forEach(function(k){if(!seen[k])delete firstSeen[k];});
+    if(fixed.length){
+      toast('🛡 Stock Guard imerudisha: '+fixed.join(', '),'warning');
+      console.warn('[StockGuard] restored',fixed);
+      try{
+        var log=getTenantData('stock_guard_log',[]);if(!Array.isArray(log))log=[];
+        fixed.forEach(function(f){log.push({id:uid(),text:f,timestamp:Date.now()});});
+        setTenantData('stock_guard_log',log.slice(-300));
+      }catch(e){}
+      try{updateLowStockBadge();softRefreshCurrentView(true);}catch(e){}
+    }
+    saveNz();
+  }catch(err){console.warn('[StockGuard tick]',err);}
+  finally{busy=false;}
+}
+setInterval(tick,15000);
+
+var _rs=window.resetAllAppState;
+window.resetAllAppState=function(){nzTid=null;nz={};nzLoaded=false;firstSeen={};return _rs.apply(this,arguments);};
+
+/* ---------- 5. Stock Doctor ---------- */
+window.openStockDoctor=async function(){
+  var ov=document.getElementById('modalOverlay'),bx=document.getElementById('modalBox');
+  bx.style.padding='';bx.style.overflow='';bx.style.borderRadius='';bx.style.maxWidth='860px';
+  bx.innerHTML='<h3><i class="fas fa-user-doctor" style="color:var(--accent-1);"></i> Stock Doctor</h3><div style="text-align:center;padding:30px;"><i class="fas fa-circle-notch fa-spin"></i> Inakagua...</div>';
+  ov.classList.add('show');document.body.classList.add('modal-open');
+  ensureTenant();
+  var zero=zeroProducts(),cloud={},idb={};
+  try{
+    if(supabaseClient&&zero.length){
+      var ids=zero.map(function(p){return Number(p.id);});
+      for(var i=0;i<ids.length;i+=100){
+        var r=await supabaseClient.from('mex_products').select('id,data,updated_at').eq('tenant_id',currentTenantId).in('id',ids.slice(i,i+100));
+        (r.data||[]).forEach(function(row){cloud[String(row.id)]=row;});
+      }
+    }
+  }catch(e){}
+  try{
+    var c=await dbGet(STORES.json,'lg_'+fkP());
+    (Array.isArray(c)?c:[]).forEach(function(x){if(x&&x.id!=null)idb[String(x.id)]=x;});
+  }catch(e){}
+  var rows='',shown=0,fixable=0;
+  zero.forEach(function(p){
+    var a=anchorOf(p);if(!a)return;
+    var e=expectedOf(p,a);shown++;
+    var cl=cloud[String(p.id)];
+    var cq=cl&&cl.data?(Number(cl.data.quantity)||0):'—';
+    var iq=idb[String(p.id)]?(Number(idb[String(p.id)].quantity)||0):'—';
+    var can=!e.edited&&e.exp>0;if(can)fixable++;
+    rows+='<tr><td><strong>'+escapeHtml(p.name)+'</strong><div style="font-size:.66rem;color:var(--text-muted);">Kumbukumbu ya mwisho: '+a.q+' · '+fmtDateTime(a.t)+' ('+a.src+')</div></td>'
+      +'<td>'+(Number(p.quantity)||0)+'</td><td>'+cq+(cl?'<div style="font-size:.64rem;color:var(--text-muted);">'+fmtRelative(Date.parse(cl.updated_at)||0)+'</div>':'')+'</td><td>'+iq+'</td>'
+      +'<td><strong>'+(e.edited?'edit':Math.max(0,e.exp))+'</strong></td>'
+      +'<td>'+(can?'<button class="btn btn-success btn-xs" onclick="stockDoctorFix(\''+p.id+'\')">Rudisha +'+e.exp+'</button>':'<span class="badge badge-success">Sawa</span>')+'</td></tr>';
+  });
+  var h='<h3><i class="fas fa-user-doctor" style="color:var(--accent-1);"></i> Stock Doctor ('+shown+')</h3>'
+    +'<div style="background:rgba(59,130,246,.08);border-left:3px solid #3b82f6;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:.8rem;color:var(--text-secondary);">'
+    +'Bidhaa zinazoonyesha <strong>0</strong> zenye historia ya stock. <strong>Inatarajiwa</strong> = stock ya mwisho iliyojulikana − mauzo − transfer − carton baada yake. '
+    +'Ikiwa Simu=0 lakini Cloud/IndexedDB ina namba, ni ushahidi wa data kuandikwa juu. "Sawa" = imeisha kwa mauzo.</div>';
+  if(!shown)h+='<div class="empty-state" style="padding:30px;"><i class="fas fa-check-circle" style="color:var(--accent-4);opacity:1;"></i><h3>Hakuna bidhaa ya kutiliwa shaka</h3></div>';
+  else h+='<div class="table-wrap" style="max-height:55vh;overflow-y:auto;"><table><thead><tr><th>Bidhaa</th><th>Simu</th><th>Cloud</th><th>IndexedDB</th><th>Inatarajiwa</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+  h+='<div class="form-actions">'+(fixable?'<button class="btn btn-success" onclick="stockDoctorFixAll()"><i class="fas fa-wand-magic-sparkles"></i> Rudisha zote ('+fixable+')</button>':'')
+    +'<button class="btn btn-secondary" onclick="closeModal()">'+t('btn_close')+'</button></div>';
+  bx.innerHTML=h;
+};
+window.stockDoctorFix=function(pid){
+  var c=candidates().filter(function(x){return Number(x.p.id)===Number(pid);})[0];
+  if(!c){toast('Haihitaji kurekebishwa','info');return;}
+  if(!confirm('Rudisha '+c.exp+' kwenye "'+c.p.name+'"?'))return;
+  var r=doRestore(c);
+  toast(r.ok?'✅ '+r.name+': '+r.before+' → '+r.after:'❌ '+(r.msg||'Imeshindikana'),r.ok?'success':'error');
+  try{updateLowStockBadge();softRefreshCurrentView(true);}catch(e){}
+  window.openStockDoctor();
+};
+window.stockDoctorFixAll=function(){
+  var list=candidates();
+  if(!list.length)return;
+  if(!confirm('Rudisha stock ya bidhaa '+list.length+'?'))return;
+  var ok=0;list.forEach(function(c){var r=doRestore(c);if(r&&r.ok)ok++;});
+  toast('✅ Zimerudishwa: '+ok,'success');
+  try{updateLowStockBadge();softRefreshCurrentView(true);}catch(e){}
+  window.openStockDoctor();
+};
+
+/* kitufe kwenye Inventory */
+var _vi=views.inventory;
+views.inventory=function(){
+  var h=_vi.apply(this,arguments);
+  if(isSuperAdmin||isMexEmployee)return h;
+  return String(h).replace('<button class="btn btn-secondary btn-sm btn-icon" onclick="openStockAudit()">',
+    '<button class="btn btn-secondary btn-sm btn-icon" onclick="openStockDoctor()"><i class="fas fa-user-doctor"></i> Stock Doctor</button> <button class="btn btn-secondary btn-sm btn-icon" onclick="openStockAudit()">');
+};
+
+console.log('%c✅ Stock Guard + Stock Doctor active','background:#10b981;color:#fff;padding:4px 10px;font-weight:bold;');
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
