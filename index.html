@@ -12623,6 +12623,410 @@ pamba();
 vuta();
 })();
 // ============ PATCH END ============
+// ============ PATCH: SALAMU + SIKUKUU + BANNERS ZA SUPER ADMIN ============
+(function(){
+'use strict';
+
+var SLIDE_MS = 4000;          // kila banner inakaa sekunde 4
+var XMAS_MWISHO = 26;         // Krismasi inaonekana hadi 26 Desemba
+var MWAKA_MPYA_HADI = 2;      // Mwaka Mpya pekee: 27 Des hadi 2 Jan (weka 0 isiishie Januari)
+var KEY = 'sb_banners';       // banner zinahifadhiwa mex_kv_store
+BOOT_DURATION = 0;            // ondoa splash mara app ikiwa tayari
+
+/* ---------- Muda wa Tanzania (UTC+3) ---------- */
+function sasa(){ return new Date(Date.now() + 3*3600000); }
+function sw(){ return CURRENT_LANG === 'sw'; }
+
+function kipindi(){
+  var h = sasa().getUTCHours();
+  if(h >= 5 && h < 12)  return {k:'asubuhi', i:'🌅', sw:'Habari za asubuhi', en:'Good morning'};
+  if(h >= 12 && h < 16) return {k:'mchana',  i:'☀️', sw:'Habari za mchana',  en:'Good afternoon'};
+  if(h >= 16 && h < 19) return {k:'jioni',   i:'🌇', sw:'Habari za jioni',   en:'Good evening'};
+  return {k:'usiku', i:'🌙', sw:'Habari za usiku', en:'Good evening'};
+}
+
+function sikukuu(){
+  var d = sasa(), m = d.getUTCMonth(), s = d.getUTCDate(), y = d.getUTCFullYear();
+  var mwaka = (m === 11) ? y + 1 : y;
+  if(m === 11 && s <= XMAS_MWISHO)
+    return '🎄 ' + (sw() ? 'Heri ya Krismasi na Mwaka Mpya ' : 'Merry Christmas and Happy New Year ') + mwaka + '! 🎉';
+  if((m === 11 && s > XMAS_MWISHO) || (m === 0 && s <= MWAKA_MPYA_HADI))
+    return '🎉 ' + (sw() ? 'Heri ya Mwaka Mpya ' : 'Happy New Year ') + mwaka + '!';
+  return '';
+}
+
+function salamu(){
+  var p = kipindi(), u = getCurrentUser() || {};
+  var jina = u.fullName || u.username || '';
+  return p.i + ' ' + (sw() ? p.sw : p.en) + (jina ? ', ' + jina : '') + '!';
+}
+
+/* ---------- CSS ---------- */
+var css = document.createElement('style');
+css.textContent =
+  '.mx-hello{background:linear-gradient(135deg,#128C7E,#0a554b);color:#fff;border-radius:16px;padding:14px 18px;margin-bottom:14px;font-weight:800}'
+ +'.mx-hello small{display:block;margin-top:6px;font-size:.82rem;font-weight:700;color:#ffe08a}'
+ +'#mxPop{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:min(92vw,420px);z-index:100001;box-shadow:var(--shadow-dropdown);cursor:pointer;text-align:center}'
+ +'.mx-car{position:relative;overflow:hidden;border-radius:16px;margin-bottom:6px;background:#0b1f1c;height:clamp(170px,40vw,340px)}'
+ +'.mx-car.text{height:110px}'
+ +'.mx-sl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;text-align:center}'
+ +'.mx-sl img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center}'
+ +'.mx-sl .cap{position:absolute;left:0;right:0;bottom:0;padding:8px 14px;background:rgba(0,0,0,.6);font-weight:700;font-size:.9rem}'
+ +'.mx-sl .txt{padding:14px 20px;font-weight:800;font-size:1.1rem}'
+ +'.mx-sl.xmas{background:linear-gradient(135deg,#b91c1c,#7f1d1d 55%,#14532d)}'
+ +'.mx-sl.post{background:linear-gradient(135deg,#128C7E,#0a554b)}'
+ +'.mx-sl.img{background:#0b1f1c}'
+ +'.mx-ingia{animation:mxIngia .7s ease both}.mx-toka{animation:mxToka .7s ease both}'
+ +'@keyframes mxIngia{from{transform:translateX(-100%)}to{transform:none}}'
+ +'@keyframes mxToka{from{transform:none}to{transform:translateX(100%)}}'
+ +'@media(prefers-reduced-motion:reduce){.mx-ingia{animation:none}.mx-toka{display:none}}'
+ +'.mx-dots{display:flex;justify-content:center;gap:6px;margin:0 0 14px}'
+ +'.mx-dots i{width:7px;height:7px;border-radius:9px;background:var(--text-muted);opacity:.3;cursor:pointer}'
+ +'.mx-dots i.on{width:20px;opacity:1;background:var(--accent-1)}'
+ +'.mx-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid rgba(128,128,128,.25)}'
+ +'.mx-row img{width:90px;height:50px;object-fit:cover;border-radius:8px}'
+ +'.mx-row span{flex:1;min-width:0;overflow-wrap:anywhere}';
+document.head.appendChild(css);
+
+/* ---------- Data ya banners ---------- */
+function banners(){
+  try{ var a = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(a) ? a : []; }catch(e){ return []; }
+}
+function vuta(){
+  if(!supabaseClient) return Promise.resolve(false);
+  return supabaseClient.from(TBL_KV).select('value').eq('key', KEY).maybeSingle().then(function(r){
+    if(r.error) return false;
+    try{ localStorage.setItem(KEY, JSON.stringify((r.data && r.data.value) || [])); }catch(e){}
+    onyesha();
+    return true;
+  }).catch(function(){ return false; });
+}
+/* soma mpya kwanza, badilisha, kisha hifadhi */
+function hifadhi(badili){
+  return vuta().then(function(ok){
+    if(!ok) throw new Error('Hakuna mtandao');
+    var list = badili(banners());
+    return supabaseClient.from(TBL_KV).upsert({key:KEY, value:list, updated_at:new Date().toISOString()}, {onConflict:'key'}).then(function(r){
+      if(r.error) throw new Error(r.error.message);
+      localStorage.setItem(KEY, JSON.stringify(list));
+      onyesha();
+    });
+  });
+}
+
+/* ---------- Carousel (kushoto kwenda kulia) ---------- */
+var sasaIdx = 0;
+
+/* ---------- Gusa na buruta (swipe) ---------- */
+function gusa(car, list){
+  if(list.length < 2) return;
+  var x0, y0, dx = 0, cur, nb, upande = 0, chini = false, buruta = false, gurudumu = 0;
+  car.style.touchAction = 'pan-y';
+  car.style.cursor = 'grab';
+  car.style.userSelect = car.style.webkitUserSelect = 'none';
+  function shikilia(){ car.dataset.hold = Date.now() + 8000; }
+  function safisha(){
+    while(car.children.length > 1) car.firstElementChild.remove();
+    var el = car.lastElementChild;
+    el.classList.remove('mx-ingia','mx-toka');
+    el.style.transition = el.style.transform = '';
+    return el;
+  }
+  function jirani(u){                       // u = 1: inayofuata (inatoka kushoto)
+    if(nb) nb.remove();
+    upande = u;
+    nb = tengeneza(list[(sasaIdx + u + list.length) % list.length]);
+    car.insertBefore(nb, cur);
+  }
+  car.addEventListener('dragstart', function(e){ e.preventDefault(); });
+  car.addEventListener('touchstart', function(e){ e.stopPropagation(); }, {passive:true});
+  car.addEventListener('pointerdown', function(e){
+    if(!e.isPrimary || e.button > 0 || car.dataset.busy) return;
+    shikilia();
+    cur = safisha(); nb = null; upande = 0; dx = 0;
+    x0 = e.clientX; y0 = e.clientY; chini = true; buruta = false;
+  });
+  car.addEventListener('pointermove', function(e){
+    if(!chini) return;
+    dx = e.clientX - x0;
+    if(!buruta){
+      if(Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
+      buruta = true;
+      try{ car.setPointerCapture(e.pointerId); }catch(err){}
+    }
+    shikilia();
+    var u = dx > 0 ? 1 : -1;
+    if(u !== upande) jirani(u);
+    cur.style.transform = 'translateX(' + dx + 'px)';
+    nb.style.transform = 'translateX(' + (dx - u * car.clientWidth) + 'px)';
+  });
+  function achia(ghairi){
+    if(!chini) return;
+    chini = false;
+    if(!buruta) return;
+    var w = car.clientWidth, sawa = !ghairi && Math.abs(dx) > Math.min(60, w * 0.2) && (dx > 0 ? 1 : -1) === upande;
+    car.dataset.busy = '1';
+    cur.style.transition = nb.style.transition = 'transform .3s ease';
+    cur.style.transform = 'translateX(' + (sawa ? upande * w : 0) + 'px)';
+    nb.style.transform = 'translateX(' + (sawa ? 0 : -upande * w) + 'px)';
+    setTimeout(function(){
+      delete car.dataset.busy;
+      if(sawa){
+        sasaIdx = (sasaIdx + upande + list.length) % list.length;
+        cur.remove();
+        var dots = car.nextElementSibling.children;
+        for(var i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === sasaIdx);
+      } else nb.remove();
+      safisha();
+      shikilia();
+    }, 320);
+  }
+  car.addEventListener('pointerup', function(){ achia(false); });
+  car.addEventListener('pointercancel', function(){ achia(true); });
+  /* touchpad / mouse: scroll ya pembeni */
+  car.addEventListener('wheel', function(e){
+    if(Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    shikilia();
+    if(Date.now() < gurudumu || Math.abs(e.deltaX) < 15) return;
+    gurudumu = Date.now() + 800;
+    sasaIdx = (sasaIdx + (e.deltaX < 0 ? 1 : -1) + list.length) % list.length;
+    weka(car, list, true);
+  }, {passive:false});
+}
+
+function slaidi(){
+  var list = [], s = sikukuu();
+  if(s) list.push({xmas:true, text:s});
+  return list.concat(banners());
+}
+function tengeneza(b){
+  var d = document.createElement('div');
+  d.className = 'mx-sl ' + (b.xmas ? 'xmas' : (b.img ? 'img' : 'post'));
+  if(b.img){
+    var im = document.createElement('img');
+    im.src = getSupabaseMediaUrl(b.img) || '';
+    im.alt = b.text || 'Banner';
+    d.appendChild(im);
+  }
+  if(b.text){
+    var t = document.createElement('div');
+    t.className = b.img ? 'cap' : 'txt';
+    t.textContent = b.text;
+    d.appendChild(t);
+  }
+  return d;
+}
+function weka(car, list, anim){
+  var old = car.lastElementChild;
+  while(car.firstElementChild && car.firstElementChild !== old) car.firstElementChild.remove();
+  var el = tengeneza(list[sasaIdx]);
+  if(anim){
+    el.classList.add('mx-ingia');
+    if(old){ old.classList.remove('mx-ingia'); old.classList.add('mx-toka'); }
+  } else if(old) old.remove();
+  car.appendChild(el);
+  var dots = car.nextElementSibling.children;
+  for(var i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === sasaIdx);
+}
+function jaza(wrap){
+  var list = slaidi(), sig = JSON.stringify(list);
+  if(wrap.dataset.sig === sig) return;
+  wrap.dataset.sig = sig;
+  wrap.innerHTML = '';
+  if(!list.length) return;
+  if(sasaIdx >= list.length) sasaIdx = 0;
+  var car = document.createElement('div');
+  car.className = 'mx-car' + (list.some(function(b){ return b.img; }) ? '' : ' text');
+  var dots = document.createElement('div');
+  dots.className = 'mx-dots';
+  if(list.length > 1) list.forEach(function(_, i){
+    var d = document.createElement('i');
+    d.onclick = function(){ if(i !== sasaIdx){ sasaIdx = i; weka(car, list, true); } };
+    dots.appendChild(d);
+  });
+  wrap.appendChild(car);
+  wrap.appendChild(dots);
+  weka(car, list, true);
+  gusa(car, list);
+}
+setInterval(function(){
+  if(document.visibilityState !== 'visible' || document.querySelector('.modal-overlay.show')) return;
+  var wrap = document.getElementById('mxBanners');
+  if(!wrap || !wrap.firstElementChild) return;
+  var list = slaidi(), car = wrap.firstElementChild;
+  if(!list.length || car.dataset.busy || Number(car.dataset.hold || 0) > Date.now()) return;
+  sasaIdx = (sasaIdx + 1) % list.length;
+  weka(wrap.firstElementChild, list, true);
+}, SLIDE_MS);
+
+/* ---------- Salamu na banners kwenye MexData ---------- */
+function bango(el, naSikukuu){
+  el.textContent = salamu();
+  var s = naSikukuu ? sikukuu() : '';
+  if(s){
+    var m = document.createElement('small');
+    m.textContent = s;
+    el.appendChild(m);
+  }
+}
+
+/* ---------- Super Admin: post banners ---------- */
+function orodha(box){
+  box.innerHTML = '';
+  var list = banners();
+  if(!list.length){ box.textContent = 'Hakuna banner bado.'; return; }
+  list.forEach(function(b){
+    var row = document.createElement('div');
+    row.className = 'mx-row';
+    if(b.img){
+      var im = document.createElement('img');
+      im.src = getSupabaseMediaUrl(b.img) || '';
+      row.appendChild(im);
+    }
+    var t = document.createElement('span');
+    t.textContent = b.text || '(picha tu)';
+    row.appendChild(t);
+    var x = document.createElement('button');
+    x.className = 'btn btn-danger btn-xs';
+    x.textContent = 'Futa';
+    x.onclick = function(){
+      if(!isSuperAdmin || !confirm('Futa banner hii?')) return;
+      x.disabled = true;
+      hifadhi(function(l){ return l.filter(function(y){ return y.id !== b.id; }); }).then(function(){
+        if(b.img) deleteMediaKey(b.img);
+        showToast('Banner imefutwa', 'success');
+        orodha(box);
+      }).catch(function(e){ x.disabled = false; showToast('⚠ Imeshindikana: ' + e.message, 'warning'); });
+    };
+    row.appendChild(x);
+    box.appendChild(row);
+  });
+}
+/* Full HD: picha hadi upana 1920 inapakiwa kama ilivyo (bila kubanwa).
+   Kubwa zaidi inashushwa hadi 1920 kwa quality ya juu. */
+function punguza(file){
+  if(file.type === 'image/gif') return Promise.resolve(file);
+  return new Promise(function(ok, no){
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function(){
+      URL.revokeObjectURL(url);
+      if(img.width <= 1920 && /^image\/(jpeg|png|webp)$/.test(file.type)) return ok(file);
+      var k = Math.min(1, 1920 / img.width), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k);
+      c.height = Math.round(img.height * k);
+      var g = c.getContext('2d');
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(function(b){ b ? ok(b) : no(new Error('Picha haikusomeka')); }, 'image/jpeg', 0.95);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); no(new Error('Picha haikusomeka')); };
+    img.src = url;
+  });
+}
+function paneli(area){
+  var card = document.createElement('div');
+  card.className = 'card';
+  card.id = 'mxBanAdmin';
+  card.innerHTML = '<div class="card-header"><h3><i class="fas fa-image"></i> Banners (MexData)</h3></div><div class="card-body">'
+    + '<input type="file" accept="image/*" style="display:block;width:100%;margin-bottom:8px">'
+    + '<textarea rows="2" maxlength="200" placeholder="Maandishi ya banner (si lazima ukiweka picha)" style="display:block;width:100%;margin-bottom:8px;padding:10px;border-radius:10px"></textarea>'
+    + '<button type="button" class="btn btn-primary">Post Banner</button><div style="margin-top:12px"></div></div>';
+  var file = card.querySelector('input'), text = card.querySelector('textarea'),
+      btn = card.querySelector('button'), box = card.querySelector('.card-body').lastElementChild;
+  btn.onclick = function(){
+    if(!isSuperAdmin) return;
+    var f = file.files[0], t = text.value.trim();
+    if(!f && !t){ showToast('⚠ Weka picha au maandishi', 'warning'); return; }
+    btn.disabled = true;
+    btn.textContent = 'Inapost...';
+    var key = f ? 'banner_' + Date.now() + '_' + Math.floor(Math.random()*100000) : '';
+    var pakia = !f ? Promise.resolve() : punguza(f).then(function(blob){
+      return uploadMediaToSupabase(key, blob).then(function(ok){ if(!ok) throw new Error('Picha haikupakiwa'); });
+    });
+    pakia.then(function(){
+      return hifadhi(function(l){ return l.concat([{id:Date.now(), img:key, text:t}]); });
+    }).then(function(){
+      file.value = ''; text.value = '';
+      showToast('✅ Banner imepostiwa', 'success');
+      orodha(box);
+    }).catch(function(e){
+      showToast('⚠ Imeshindikana: ' + e.message, 'warning');
+    }).then(function(){ btn.disabled = false; btn.textContent = 'Post Banner'; });
+  };
+  area.appendChild(card);
+  orodha(box);
+  vuta().then(function(){ orodha(box); });
+}
+
+/* ---------- Weka kwenye page ---------- */
+function onyesha(){
+  var wrap = document.getElementById('mxBanners');
+  if(wrap) jaza(wrap);
+}
+function pamba(){
+  var area = document.getElementById('contentArea');
+  if(!area) return;
+  if(isSuperAdmin){
+    if(area.querySelector('.super-tabs') && !document.getElementById('mxBanAdmin')) paneli(area);
+    return;
+  }
+  var nav = document.querySelector('.sidebar-nav .nav-item.active');
+  if(isMexEmployee || !nav || nav.dataset.view !== 'dashboard' || !area.querySelector('.stats-grid')) return;
+  if(!area.querySelector('.mx-hello')){
+    var h = document.createElement('div');
+    h.className = 'mx-hello';
+    bango(h, false);
+    var w = document.createElement('div');
+    w.id = 'mxBanners';
+    area.insertBefore(w, area.firstChild);
+    area.insertBefore(h, w);
+    jaza(w);
+  }
+}
+new MutationObserver(pamba).observe(document.getElementById('contentArea'), {childList:true});
+
+/* ---------- Popup ya salamu: mara moja kwa kila kipindi cha siku ---------- */
+function popup(){
+  var app = document.getElementById('appContainer');
+  if(!app.classList.contains('active') || document.visibilityState !== 'visible') return;
+  var u = getCurrentUser();
+  if(!u) return;
+  var key = 'mx_salamu_' + (currentTenantId || '') + '_' + u.id;
+  var alama = sasa().toISOString().slice(0,10) + '_' + kipindi().k;
+  try{
+    if(localStorage.getItem(key) === alama) return;
+    localStorage.setItem(key, alama);
+  }catch(e){}
+  var old = document.getElementById('mxPop');
+  if(old) old.remove();
+  var p = document.createElement('div');
+  p.id = 'mxPop';
+  p.className = 'mx-hello';
+  bango(p, true);
+  p.onclick = function(){ p.remove(); };
+  document.body.appendChild(p);
+  setTimeout(function(){ p.remove(); }, 7000);
+}
+new MutationObserver(function(){ setTimeout(popup, 1200); })
+  .observe(document.getElementById('appContainer'), {attributes:true, attributeFilter:['class']});
+
+/* Kila dakika: sasisha salamu, banners, na ondoa Krismasi muda ukiisha */
+setInterval(function(){
+  var h = document.querySelector('#contentArea .mx-hello');
+  if(h) bango(h, false);
+  onyesha();
+  popup();
+  if(document.visibilityState === 'visible') vuta();
+}, 60000);
+
+pamba();
+vuta();
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
