@@ -12667,9 +12667,9 @@ css.textContent =
   '.mx-hello{background:linear-gradient(135deg,#128C7E,#0a554b);color:#fff;border-radius:16px;padding:14px 18px;margin-bottom:14px;font-weight:800}'
  +'.mx-hello small{display:block;margin-top:6px;font-size:.82rem;font-weight:700;color:#ffe08a}'
  +'#mxPop{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:min(92vw,420px);z-index:100001;box-shadow:var(--shadow-dropdown);cursor:pointer;text-align:center}'
- +'.mx-car{position:relative;overflow:hidden;border-radius:16px;margin-bottom:6px;background:#0b1f1c;height:clamp(170px,40vw,340px)}'
+ +'.mx-car{position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;overscroll-behavior-x:contain;cursor:grab;user-select:none;-webkit-user-select:none;border-radius:16px;margin-bottom:6px;background:#0b1f1c;height:clamp(170px,40vw,340px)}'
  +'.mx-car.text{height:110px}'
- +'.mx-sl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;text-align:center}'
+ +'.mx-sl{position:relative;flex:0 0 100%;height:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#fff;text-align:center}'
  +'.mx-sl img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center}'
  +'.mx-sl .cap{position:absolute;left:0;right:0;bottom:0;padding:8px 14px;background:rgba(0,0,0,.6);font-weight:700;font-size:.9rem}'
  +'.mx-sl .txt{padding:14px 20px;font-weight:800;font-size:1.1rem}'
@@ -12717,84 +12717,6 @@ function hifadhi(badili){
 /* ---------- Carousel (kushoto kwenda kulia) ---------- */
 var sasaIdx = 0;
 
-/* ---------- Gusa na buruta (swipe) ---------- */
-function gusa(car, list){
-  if(list.length < 2) return;
-  var x0, y0, dx = 0, cur, nb, upande = 0, chini = false, buruta = false, gurudumu = 0;
-  car.style.touchAction = 'pan-y';
-  car.style.cursor = 'grab';
-  car.style.userSelect = car.style.webkitUserSelect = 'none';
-  function shikilia(){ car.dataset.hold = Date.now() + 8000; }
-  function safisha(){
-    while(car.children.length > 1) car.firstElementChild.remove();
-    var el = car.lastElementChild;
-    el.classList.remove('mx-ingia','mx-toka');
-    el.style.transition = el.style.transform = '';
-    return el;
-  }
-  function jirani(u){                       // u = 1: inayofuata (inatoka kushoto)
-    if(nb) nb.remove();
-    upande = u;
-    nb = tengeneza(list[(sasaIdx + u + list.length) % list.length]);
-    car.insertBefore(nb, cur);
-  }
-  car.addEventListener('dragstart', function(e){ e.preventDefault(); });
-  car.addEventListener('touchstart', function(e){ e.stopPropagation(); }, {passive:true});
-  car.addEventListener('pointerdown', function(e){
-    if(!e.isPrimary || e.button > 0 || car.dataset.busy) return;
-    shikilia();
-    cur = safisha(); nb = null; upande = 0; dx = 0;
-    x0 = e.clientX; y0 = e.clientY; chini = true; buruta = false;
-  });
-  car.addEventListener('pointermove', function(e){
-    if(!chini) return;
-    dx = e.clientX - x0;
-    if(!buruta){
-      if(Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
-      buruta = true;
-      try{ car.setPointerCapture(e.pointerId); }catch(err){}
-    }
-    shikilia();
-    var u = dx > 0 ? 1 : -1;
-    if(u !== upande) jirani(u);
-    cur.style.transform = 'translateX(' + dx + 'px)';
-    nb.style.transform = 'translateX(' + (dx - u * car.clientWidth) + 'px)';
-  });
-  function achia(ghairi){
-    if(!chini) return;
-    chini = false;
-    if(!buruta) return;
-    var w = car.clientWidth, sawa = !ghairi && Math.abs(dx) > Math.min(60, w * 0.2) && (dx > 0 ? 1 : -1) === upande;
-    car.dataset.busy = '1';
-    cur.style.transition = nb.style.transition = 'transform .3s ease';
-    cur.style.transform = 'translateX(' + (sawa ? upande * w : 0) + 'px)';
-    nb.style.transform = 'translateX(' + (sawa ? 0 : -upande * w) + 'px)';
-    setTimeout(function(){
-      delete car.dataset.busy;
-      if(sawa){
-        sasaIdx = (sasaIdx + upande + list.length) % list.length;
-        cur.remove();
-        var dots = car.nextElementSibling.children;
-        for(var i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === sasaIdx);
-      } else nb.remove();
-      safisha();
-      shikilia();
-    }, 320);
-  }
-  car.addEventListener('pointerup', function(){ achia(false); });
-  car.addEventListener('pointercancel', function(){ achia(true); });
-  /* touchpad / mouse: scroll ya pembeni */
-  car.addEventListener('wheel', function(e){
-    if(Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
-    e.preventDefault();
-    shikilia();
-    if(Date.now() < gurudumu || Math.abs(e.deltaX) < 15) return;
-    gurudumu = Date.now() + 800;
-    sasaIdx = (sasaIdx + (e.deltaX < 0 ? 1 : -1) + list.length) % list.length;
-    weka(car, list, true);
-  }, {passive:false});
-}
-
 function slaidi(){
   var list = [], s = sikukuu();
   if(s) list.push({xmas:true, text:s});
@@ -12807,6 +12729,7 @@ function tengeneza(b){
     var im = document.createElement('img');
     im.src = getSupabaseMediaUrl(b.img) || '';
     im.alt = b.text || 'Banner';
+    im.draggable = false;
     d.appendChild(im);
   }
   if(b.text){
@@ -12817,47 +12740,105 @@ function tengeneza(b){
   }
   return d;
 }
-function weka(car, list, anim){
-  var old = car.lastElementChild;
-  while(car.firstElementChild && car.firstElementChild !== old) car.firstElementChild.remove();
-  var el = tengeneza(list[sasaIdx]);
-  if(anim){
-    el.classList.add('mx-ingia');
-    if(old){ old.classList.remove('mx-ingia'); old.classList.add('mx-toka'); }
-  } else if(old) old.remove();
-  car.appendChild(el);
-  var dots = car.nextElementSibling.children;
+
+/* ---------- Carousel: scroll ya kidole + inajisogeza yenyewe ----------
+   Slides zimepangwa kinyume ili ikijisogeza iende kushoto -> kulia.
+   Nakala moja kila mwisho ili izunguke bila kuisha. */
+function nafasiYa(car){ return Math.round(car.scrollLeft / car.clientWidth); }
+function enda(car, p, laini){
+  car.scrollTo({left: p * car.clientWidth, behavior: laini ? 'smooth' : 'instant'});
+}
+function vidoti(car){
+  var n = +car.dataset.n, dots = car.nextElementSibling.children;
+  if(!car.clientWidth) return;
+  sasaIdx = ((n - nafasiYa(car)) % n + n) % n;
   for(var i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === sasaIdx);
 }
+/* ikiwa kwenye nakala, ruka kimya kimya hadi slide halisi */
+function sawazisha(car){
+  var n = +car.dataset.n;
+  if(n < 2 || !car.clientWidth) return;
+  var p = nafasiYa(car);
+  if(p <= 0) enda(car, n, false);
+  else if(p >= n + 1) enda(car, 1, false);
+}
+function subiri(car){ car.dataset.hold = Date.now() + 6000; }
+
 function jaza(wrap){
   var list = slaidi(), sig = JSON.stringify(list);
   if(wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
   wrap.innerHTML = '';
-  if(!list.length) return;
-  if(sasaIdx >= list.length) sasaIdx = 0;
+  var n = list.length;
+  if(!n) return;
+  if(sasaIdx >= n) sasaIdx = 0;
   var car = document.createElement('div');
   car.className = 'mx-car' + (list.some(function(b){ return b.img; }) ? '' : ' text');
+  car.dataset.n = n;
+  var r = list.slice().reverse();
+  (n > 1 ? [r[n-1]].concat(r, [r[0]]) : r).forEach(function(b){ car.appendChild(tengeneza(b)); });
   var dots = document.createElement('div');
   dots.className = 'mx-dots';
-  if(list.length > 1) list.forEach(function(_, i){
+  if(n > 1) list.forEach(function(_, i){
     var d = document.createElement('i');
-    d.onclick = function(){ if(i !== sasaIdx){ sasaIdx = i; weka(car, list, true); } };
+    d.onclick = function(){ subiri(car); enda(car, n - i, true); };
     dots.appendChild(d);
   });
   wrap.appendChild(car);
   wrap.appendChild(dots);
-  weka(car, list, true);
-  gusa(car, list);
+  if(n < 2) return;
+
+  var kidole = false, kimya, x0 = null, s0 = 0;
+  function tulia(){
+    clearTimeout(kimya);
+    kimya = setTimeout(function(){ if(!kidole && x0 === null) sawazisha(car); }, 140);
+  }
+  car.addEventListener('scroll', function(){ vidoti(car); tulia(); }, {passive:true});
+  /* simu: browser yenyewe inascroll; tunasimamisha tu auto */
+  car.addEventListener('touchstart', function(e){ e.stopPropagation(); sawazisha(car); kidole = true; subiri(car); }, {passive:true});
+  car.addEventListener('touchmove', function(e){ e.stopPropagation(); subiri(car); }, {passive:true});
+  ['touchend','touchcancel'].forEach(function(ev){
+    car.addEventListener(ev, function(){ kidole = false; subiri(car); tulia(); }, {passive:true});
+  });
+  car.addEventListener('wheel', function(){ subiri(car); }, {passive:true});
+  /* kompyuta: buruta kwa mouse */
+  car.addEventListener('pointerdown', function(e){
+    if(e.pointerType !== 'mouse' || e.button !== 0) return;
+    e.preventDefault();
+    sawazisha(car);
+    subiri(car);
+    x0 = e.clientX; s0 = car.scrollLeft;
+    car.style.scrollSnapType = 'none';
+    car.setPointerCapture(e.pointerId);
+  });
+  car.addEventListener('pointermove', function(e){
+    if(x0 === null) return;
+    subiri(car);
+    car.scrollLeft = s0 - (e.clientX - x0);
+  });
+  function achia(e){
+    if(x0 === null) return;
+    var dx = e.clientX - x0, p = Math.round(s0 / car.clientWidth);
+    x0 = null;
+    if(Math.abs(dx) > 50) p += dx > 0 ? -1 : 1;
+    enda(car, p, true);
+    setTimeout(function(){ car.style.scrollSnapType = ''; tulia(); }, 450);
+  }
+  car.addEventListener('pointerup', achia);
+  car.addEventListener('pointercancel', achia);
+
+  requestAnimationFrame(function(){ enda(car, n - sasaIdx, false); vidoti(car); });
+  /* ukubwa wa screen ukibadilika (au app ikionekana), rudi mahali pake */
+  if(window.ResizeObserver) new ResizeObserver(function(){
+    if(car.clientWidth){ enda(car, n - sasaIdx, false); }
+  }).observe(car);
 }
 setInterval(function(){
   if(document.visibilityState !== 'visible' || document.querySelector('.modal-overlay.show')) return;
-  var wrap = document.getElementById('mxBanners');
-  if(!wrap || !wrap.firstElementChild) return;
-  var list = slaidi(), car = wrap.firstElementChild;
-  if(!list.length || car.dataset.busy || Number(car.dataset.hold || 0) > Date.now()) return;
-  sasaIdx = (sasaIdx + 1) % list.length;
-  weka(wrap.firstElementChild, list, true);
+  var car = document.querySelector('#mxBanners .mx-car');
+  if(!car || !car.clientWidth || +car.dataset.n < 2 || +(car.dataset.hold || 0) > Date.now()) return;
+  sawazisha(car);
+  enda(car, nafasiYa(car) - 1, true);
 }, SLIDE_MS);
 
 /* ---------- Salamu na banners kwenye MexData ---------- */
