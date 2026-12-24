@@ -13008,6 +13008,177 @@ pamba();
 vuta();
 })();
 // ============ PATCH END ============
+// ============ PATCH: BANNER SMOOTH (HAKUNA GAPE + TOUCH) ============
+(function(){
+'use strict';
+var SLIDE_MS = 4000, idx = 0, hold = 0, sigSasa = '', box = null, car = null;
+
+var css = document.createElement('style');
+css.textContent =
+  '#mxBanners,#mxsBox{display:none!important}'      // ficha carousel za zamani
+ +'.mxg{overflow:hidden;border-radius:16px;margin-bottom:6px;height:clamp(170px,40vw,340px);background:#0a554b;touch-action:pan-y;cursor:grab;user-select:none;-webkit-user-select:none}'
+ +'.mxg-t{display:flex;height:100%;will-change:transform}'
+ +'.mxg-s{flex:0 0 100%;height:100%;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#fff;text-align:center;font-weight:800;background:#0a554b}'
+ +'.mxg-s.x{background:linear-gradient(135deg,#b91c1c,#7f1d1d 55%,#14532d)}'
+ +'.mxg-s img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}'
+ +'.mxg-s span{position:relative;padding:10px 16px}'
+ +'.mxg-s img+span{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.55)}'
+ +'.mxg-d{display:flex;justify-content:center;gap:6px;margin:0 0 14px}'
+ +'.mxg-d i{width:8px;height:8px;border-radius:9px;background:var(--text-muted);opacity:.3;cursor:pointer}'
+ +'.mxg-d i.on{width:20px;opacity:1;background:var(--accent-1)}';
+document.head.appendChild(css);
+
+function orodha(){
+  var l = [], d = new Date(Date.now() + 3*3600000), m = d.getUTCMonth(), s = d.getUTCDate(), y = d.getUTCFullYear();
+  var sw = CURRENT_LANG === 'sw';
+  if(m === 11 && s <= 26) l.push({x:1, text:'🎄 ' + (sw ? 'Heri ya Krismasi na Mwaka Mpya ' : 'Merry Christmas and Happy New Year ') + (y+1) + '! 🎉'});
+  else if(m === 11 || (m === 0 && s <= 2)) l.push({x:1, text:'🎉 ' + (sw ? 'Heri ya Mwaka Mpya ' : 'Happy New Year ') + (m === 11 ? y+1 : y) + '!'});
+  try{ l = l.concat(JSON.parse(localStorage.getItem('sb_banners') || '[]')); }catch(e){}
+  return l;
+}
+
+/* picha zote zipakuliwe KWANZA, ndipo banner zionyeshwe (hakuna weusi) */
+var cache = {};
+function pakua(b){
+  if(!b.img) return Promise.resolve(b);
+  var url = getSupabaseMediaUrl(b.img) || '';
+  if(!cache[url]) cache[url] = new Promise(function(ok){
+    var im = new Image();
+    im.onload = function(){ (im.decode ? im.decode() : Promise.resolve()).then(ok, ok); };
+    im.onerror = function(){ delete cache[url]; ok('mbovu'); };
+    im.src = url;
+  });
+  return cache[url].then(function(r){
+    if(r === 'mbovu') return b.text ? {text:b.text} : null;
+    return {img:b.img, url:url, text:b.text};
+  });
+}
+function slaidi(b){
+  var el = document.createElement('div');
+  el.className = 'mxg-s' + (b.x ? ' x' : '');
+  if(b.url){
+    var im = document.createElement('img');
+    im.src = b.url;
+    el.appendChild(im);
+  }
+  if(b.text){
+    var t = document.createElement('span');
+    t.textContent = b.text;
+    el.appendChild(t);
+  }
+  return el;
+}
+
+/* slides zimepangwa kinyume ili zisogee kushoto -> kulia */
+function carousel(list){
+  var n = list.length, p = n > 1 ? n - (idx % n) : 0, x0 = null, y0 = 0, dx = 0, buruta = false, timer;
+  var el = document.createElement('div'), t = document.createElement('div'), dots = document.createElement('div');
+  el.className = 'mxg'; t.className = 'mxg-t'; dots.className = 'mxg-d';
+  var r = list.slice().reverse();
+  (n > 1 ? [r[n-1]].concat(r, [r[0]]) : r).forEach(function(b){ t.appendChild(slaidi(b)); });
+  el.appendChild(t);
+
+  function weka(laini, ziada){
+    t.style.transition = laini ? 'transform .6s ease' : 'none';
+    t.style.transform = 'translate3d(calc(' + (-p * 100) + '% + ' + (ziada || 0) + 'px),0,0)';
+    if(n < 2) return;
+    idx = ((n - p) % n + n) % n;
+    for(var i = 0; i < dots.children.length; i++) dots.children[i].classList.toggle('on', i === idx);
+  }
+  function sawazisha(){          // kutoka kwenye nakala rudi slide halisi, bila kuonekana
+    clearTimeout(timer);
+    if(n < 2) return;
+    if(p <= 0) p = n; else if(p >= n + 1) p = 1; else return;
+    weka(false);
+    void t.offsetWidth;
+  }
+  function nenda(mpya){
+    sawazisha();
+    p = mpya;
+    weka(true);
+    timer = setTimeout(sawazisha, 650);
+  }
+  if(n > 1) list.forEach(function(_, i){
+    var d = document.createElement('i');
+    d.onclick = function(){ hold = Date.now() + 6000; nenda(n - i); };
+    dots.appendChild(d);
+  });
+
+  el.addEventListener('touchstart', function(e){ e.stopPropagation(); }, {passive:true});
+  el.addEventListener('pointerdown', function(e){
+    if(n < 2 || !e.isPrimary || e.button > 0) return;
+    sawazisha();
+    x0 = e.clientX; y0 = e.clientY; dx = 0; buruta = false;
+    hold = Date.now() + 6000;
+  });
+  el.addEventListener('pointermove', function(e){
+    if(x0 === null) return;
+    dx = e.clientX - x0;
+    if(!buruta){
+      if(Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
+      buruta = true;
+      try{ el.setPointerCapture(e.pointerId); }catch(err){}
+    }
+    var w = el.clientWidth;
+    dx = Math.max(-w, Math.min(w, dx));
+    hold = Date.now() + 6000;
+    weka(false, dx);
+  });
+  function achia(){
+    if(x0 === null) return;
+    x0 = null;
+    if(!buruta) return;
+    var kubali = Math.abs(dx) > Math.min(50, el.clientWidth * 0.2);
+    nenda(kubali ? p + (dx > 0 ? -1 : 1) : p);
+  }
+  el.addEventListener('pointerup', achia);
+  el.addEventListener('pointercancel', achia);
+  el.addEventListener('dragstart', function(e){ e.preventDefault(); });
+
+  weka(false);
+  return {
+    el: el, dots: dots,
+    endelea: function(){
+      if(n < 2 || x0 !== null || Date.now() < hold || !el.clientWidth) return;
+      sawazisha();
+      nenda(p - 1);
+    }
+  };
+}
+
+function jenga(){
+  var area = document.getElementById('contentArea');
+  var nav = document.querySelector('.sidebar-nav .nav-item.active');
+  if(!area || isSuperAdmin || isMexEmployee || !nav || nav.dataset.view !== 'dashboard') return;
+  if(!area.querySelector('.stats-grid')) return;
+  var list = orodha(), sig = JSON.stringify(list);
+  if(!box || sig !== sigSasa){
+    sigSasa = sig;
+    box = document.createElement('div');
+    car = null;
+    var lengo = box;
+    Promise.all(list.map(pakua)).then(function(tayari){
+      if(lengo !== box) return;
+      tayari = tayari.filter(Boolean);
+      if(!tayari.length) return;
+      car = carousel(tayari);
+      lengo.appendChild(car.el);
+      lengo.appendChild(car.dots);
+    });
+  }
+  var stats = area.querySelector('.stats-grid');
+  if(!area.contains(box)) stats.parentNode.insertBefore(box, stats);   // page ikijirefresh, tumia ile ile
+}
+
+new MutationObserver(jenga).observe(document.getElementById('contentArea'), {childList:true});
+setInterval(function(){
+  if(!car || document.visibilityState !== 'visible' || document.querySelector('.modal-overlay.show')) return;
+  car.endelea();
+}, SLIDE_MS);
+setInterval(jenga, 5000);
+jenga();
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
