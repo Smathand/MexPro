@@ -12620,6 +12620,420 @@ setInterval(jenga, 5000);
 jenga();
 })();
 // ============ PATCH END ============
+// ============ PATCH: PrintMex (BARCODE / STICKER / MANENO - BLUETOOTH) ============
+(function(){
+'use strict';
+
+var DOTS=8;                       // printer za 203dpi = dots 8 kwa mm
+var CFG_KEY='mex_print_cfg';
+var cfg={mode:'ble',lang:'tspl',type:'barcode',w:50,h:30,gap:2,showPrice:true,text:''};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem(CFG_KEY)||'{}'));}catch(e){}
+function saveCfg(){try{localStorage.setItem(CFG_KEY,JSON.stringify(cfg));}catch(e){}}
+function $(id){return document.getElementById(id);}
+
+/* ---------- Library ya barcode ---------- */
+var lib=document.createElement('script');
+lib.src='https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js';
+lib.onload=function(){if($('lbCanvas'))preview();};
+document.head.appendChild(lib);
+
+/* ---------- MeX Bluetooth: meneja wa muunganisho wa printer ----------
+   'ble'    = printer za BLE (Web Bluetooth)
+   'serial' = printer za Bluetooth Classic (Web Serial); Chrome huikumbuka hata baada ya refresh
+   'rawbt'  = kupitia app ya RawBT                                                        */
+var SERVICES=[
+  '000018f0-0000-1000-8000-00805f9b34fb',
+  '0000ff00-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb',
+  '0000fee7-0000-1000-8000-00805f9b34fb',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
+];
+var device=null,chr=null,port=null,writer=null,pending=null,wantLink=true,printing=false;
+
+function isReady(){
+  if(cfg.mode==='serial')return !!writer;
+  if(cfg.mode==='ble')return !!(chr&&device&&device.gatt.connected);
+  return true;
+}
+async function openSerial(interactive){
+  if(!navigator.serial)throw new Error('Browser hii haina Web Serial. Chagua "BLE" au "RawBT".');
+  if(!port)port=(await navigator.serial.getPorts())[0]||null;      // printer iliyokwisha ruhusiwa
+  if(!port){
+    if(!interactive)return;
+    port=await navigator.serial.requestPort();
+  }
+  try{await port.open({baudRate:9600});}
+  catch(e){
+    if(e.name!=='InvalidStateError')                                // InvalidState = tayari imefunguliwa
+      throw new Error('Printer haipatikani. Hakikisha imewashwa, iko karibu, na ime-pair kwenye simu/kompyuta.');
+  }
+  writer=port.writable.getWriter();
+}
+async function openBle(interactive){
+  if(!navigator.bluetooth)throw new Error('Browser hii haina Web Bluetooth. Tumia Chrome, au chagua "RawBT".');
+  if(!device&&navigator.bluetooth.getDevices){                      // si kila Chrome inayo
+    var known=await navigator.bluetooth.getDevices();
+    watch(known.filter(function(d){return d.id===cfg.deviceId;})[0]);
+  }
+  if(!device){
+    if(!interactive)return;
+    watch(await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES}));
+  }
+  var server=await device.gatt.connect();
+  var list=await server.getPrimaryServices();
+  for(var i=0;i<list.length;i++){
+    var cs=await list[i].getCharacteristics();
+    for(var j=0;j<cs.length;j++){
+      if(cs[j].properties.write||cs[j].properties.writeWithoutResponse){
+        chr=cs[j];cfg.deviceId=device.id;cfg.deviceName=device.name||'Printer';saveCfg();return;
+      }
+    }
+  }
+  device=null;
+  throw new Error('Printer hii haina njia ya kuandika kwa BLE. Jaribu "Bluetooth Classic".');
+}
+function watch(d){
+  if(!d)return;
+  device=d;
+  d.addEventListener('gattserverdisconnected',function(){
+    if(device!==d)return;
+    chr=null;connStatus();retry(0);
+  });
+}
+/* interactive=true: inaruhusiwa kuonyesha dirisha la kuchagua printer */
+function connect(interactive){
+  if(isReady())return Promise.resolve();
+  if(interactive)wantLink=true;
+  if(pending)return pending.then(function(){return connect(interactive);},function(){return connect(interactive);});
+  pending=(cfg.mode==='serial'?openSerial(interactive):openBle(interactive))
+    .finally(function(){pending=null;connStatus();});
+  return pending;
+}
+function autoConnect(){
+  if(cfg.mode==='rawbt'||!wantLink)return;
+  connect(false).catch(function(){});                                // kimya: haimsumbui mtumiaji
+}
+function retry(n){                                                   // printer ikikatika, unganisha tena
+  var wait=[1500,4000,10000][n];
+  if(wait===undefined||!wantLink)return;
+  setTimeout(function(){
+    if(isReady()||!wantLink)return;
+    connect(false).then(function(){if(!isReady())retry(n+1);},function(){retry(n+1);});
+  },wait);
+}
+async function closeLink(){
+  var w=writer,p=port,d=device;
+  writer=null;port=null;chr=null;device=null;
+  try{if(w){w.releaseLock();}if(p)await p.close();}catch(e){}
+  try{if(d&&d.gatt.connected)d.gatt.disconnect();}catch(e){}
+}
+async function forget(){
+  wantLink=false;
+  var p=port,d=device;
+  await closeLink();
+  try{
+    if(!p&&navigator.serial)p=(await navigator.serial.getPorts())[0];
+    if(cfg.mode==='serial'&&p&&p.forget)await p.forget();
+    if(cfg.mode==='ble'&&d&&d.forget)await d.forget();
+  }catch(e){}
+  cfg.deviceId='';cfg.deviceName='';saveCfg();
+  connStatus();
+}
+async function send(bytes){
+  if(!isReady())throw new Error('Printer haijaunganishwa. Iwashe kisha ubonyeze Print tena.');
+  if(cfg.mode==='serial'){
+    try{
+      for(var k=0;k<bytes.length;k+=512){await writer.ready;await writer.write(bytes.slice(k,k+512));}
+    }catch(e){await closeLink();throw new Error('Muunganisho umekatika. Bonyeza Print tena.');}
+    return;
+  }
+  var size=100,i=0;
+  while(i<bytes.length){
+    var part=bytes.slice(i,i+size);
+    try{
+      if(chr.properties.write)await chr.writeValueWithResponse(part);
+      else{
+        await chr.writeValueWithoutResponse(part);
+        await new Promise(function(r){setTimeout(r,20);});
+      }
+      i+=size;
+    }catch(e){
+      if(size>20){size=20;continue;}                                 // printer zinazopokea bytes 20 tu
+      throw e;
+    }
+  }
+}
+/* Printer za Bluetooth ya kawaida (si BLE) kwenye Android: kupitia app ya RawBT */
+function sendRawBT(bytes){
+  var s='';
+  for(var i=0;i<bytes.length;i+=8192)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+  location.href='rawbt:base64,'+btoa(s);
+}
+
+/* ---------- Chora label ---------- */
+function fit(g,text,max){
+  text=String(text||'');
+  if(g.measureText(text).width<=max)return text;
+  while(text&&g.measureText(text+'…').width>max)text=text.slice(0,-1);
+  return text+'…';
+}
+/* Gawanya maneno kwenye mistari inayoenea upana wa label */
+function wrap(g,text,max){
+  var out=[];
+  String(text).split('\n').forEach(function(par){
+    var cur='';
+    par.split(/\s+/).filter(Boolean).forEach(function(word){
+      var next=cur?cur+' '+word:word;
+      if(g.measureText(next).width<=max){cur=next;return;}
+      if(cur)out.push(cur);
+      cur='';
+      for(var i=0;i<word.length;i++){                 // neno refu kuliko label
+        if(cur&&g.measureText(cur+word[i]).width>max){out.push(cur);cur='';}
+        cur+=word[i];
+      }
+    });
+    out.push(cur);
+  });
+  return out;
+}
+function draw(p){
+  var W=Math.round(cfg.w*DOTS),H=Math.round(cfg.h*DOTS);
+  if(cfg.lang==='escpos')W=Math.min(W,384);          // printer ya 58mm
+  W=Math.floor(W/8)*8;
+  var c=document.createElement('canvas');c.width=W;c.height=H;
+  var g=c.getContext('2d');
+  g.fillStyle='#fff';g.fillRect(0,0,W,H);
+  g.fillStyle='#000';g.textAlign='center';g.textBaseline='top';
+  function font(px){g.font='bold '+Math.round(px)+'px Arial';}
+  function line(text,y,px){font(px);g.fillText(fit(g,text,W-12),W/2,y);}
+
+  if(cfg.type==='text'){                              // maneno yako mwenyewe
+    var text=cfg.text.trim();
+    if(!text)throw new Error('Andika maneno kwanza');
+    var px=Math.floor(H*0.6),lines;
+    for(;px>=14;px-=2){                               // herufi kubwa zaidi inayoenea
+      font(px);lines=wrap(g,text,W-12);
+      if(lines.length*px*1.15<=H-8)break;
+    }
+    if(px<14)throw new Error('Maneno ni mengi mno. Punguza au ongeza ukubwa wa label');
+    var y=(H-lines.length*px*1.15)/2;
+    lines.forEach(function(l,i){g.fillText(l,W/2,y+i*px*1.15);});
+    return c;
+  }
+
+  if(!p)throw new Error('Chagua bidhaa');
+  if(cfg.type==='barcode'){                           // barcode: HAINA BEI
+    if(!window.JsBarcode)throw new Error('Library ya barcode bado haijapakia (washa internet)');
+    if(!p.barcode)throw new Error('Bidhaa hii haina barcode');
+    var b=document.createElement('canvas');
+    JsBarcode(b,String(p.barcode),{format:'CODE128',width:1,height:10,margin:0,displayValue:false});
+    var scale=Math.floor(W/(b.width+20));             // +20 = nafasi nyeupe pembeni
+    if(scale<1)throw new Error('Barcode ni ndefu mno kwa label hii');
+    line(p.name,H*0.05,H*0.14);
+    g.imageSmoothingEnabled=false;
+    g.drawImage(b,Math.floor((W-b.width*scale)/2),Math.round(H*0.24),b.width*scale,Math.round(H*0.54));
+    line(p.barcode,H*0.82,H*0.14);
+  }else{                                              // sticker ya bidhaa
+    var shop=(getTenant(currentTenantId)||{}).companyName||'';
+    if(cfg.showPrice){
+      line(shop,H*0.06,H*0.13);
+      line(p.name,H*0.28,H*0.17);
+      line(fmtMoney(p.price),H*0.57,H*0.28);
+    }else{
+      line(shop,H*0.16,H*0.17);
+      line(p.name,H*0.50,H*0.26);
+    }
+  }
+  return c;
+}
+
+/* ---------- Badilisha picha kuwa amri za printer ---------- */
+function bitmap(c){
+  var W=c.width,H=c.height,bw=W/8;
+  var px=c.getContext('2d').getImageData(0,0,W,H).data;
+  var out=new Uint8Array(bw*H);                       // 1 = nyeusi
+  for(var y=0;y<H;y++)for(var x=0;x<W;x++){
+    var i=(y*W+x)*4;
+    if(px[i]*0.3+px[i+1]*0.59+px[i+2]*0.11<128)out[y*bw+(x>>3)]|=0x80>>(x&7);
+  }
+  return {data:out,bw:bw,h:H};
+}
+function join(parts){
+  var n=0;parts.forEach(function(p){n+=p.length;});
+  var out=new Uint8Array(n),o=0;
+  parts.forEach(function(p){out.set(p,o);o+=p.length;});
+  return out;
+}
+function commands(c,copies){
+  var b=bitmap(c),enc=new TextEncoder();
+  if(cfg.lang==='tspl'){                              // printer za label/sticker
+    var inv=b.data.map(function(v){return ~v&255;});  // TSPL: 0 = nyeusi
+    return join([
+      enc.encode('SIZE '+cfg.w+' mm,'+cfg.h+' mm\r\nGAP '+cfg.gap+' mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,'+b.bw+','+b.h+',0,'),
+      inv,
+      enc.encode('\r\nPRINT 1,'+copies+'\r\n')
+    ]);
+  }
+  var one=join([                                      // printer za risiti (ESC/POS)
+    new Uint8Array([0x1B,0x40,0x1B,0x61,0x01,0x1D,0x76,0x30,0x00,b.bw&255,b.bw>>8,b.h&255,b.h>>8]),
+    b.data,
+    new Uint8Array([0x1B,0x64,0x03])
+  ]);
+  var all=[];for(var i=0;i<copies;i++)all.push(one);
+  return join(all);
+}
+
+/* ---------- Barcode mpya kwa bidhaa isiyo nayo ---------- */
+function ensureBarcode(id){
+  var ps=getTenantData('products',[]);
+  var p=ps.filter(function(x){return Number(x.id)===Number(id);})[0];
+  if(!p||p.barcode)return p;
+  if(!canManageInventory())throw new Error('Bidhaa haina barcode na huna ruhusa ya kuiongeza');
+  var code;
+  do{code='20'+String(Math.floor(Math.random()*1000000)).padStart(6,'0');}
+  while(ps.some(function(x){return String(x.barcode)===code;}));
+  p.barcode=code;
+  persistProducts(ps);
+  syncLargeDataToSupabase(tenantKey('products'),ps);
+  return p;
+}
+
+/* ---------- Ukurasa wa PrintMex ---------- */
+var TYPES=[['barcode','fa-barcode','Barcode'],['price','fa-tag','Sticker'],['text','fa-font','Maneno']];
+var selId='',copiesVal=1,search='';
+function opt(v,label,cur){return '<option value="'+v+'"'+(String(v)===String(cur)?' selected':'')+'>'+label+'</option>';}
+function productOptions(){
+  var q=search.trim().toLowerCase();
+  var list=getFilteredProducts().filter(function(p){
+    return !q||String(p.name).toLowerCase().indexOf(q)!==-1||String(p.barcode||'').indexOf(q)!==-1;
+  }).sort(function(a,b){return String(a.name).localeCompare(String(b.name));});
+  if(!list.some(function(p){return String(p.id)===String(selId);}))selId=list.length?String(list[0].id):'';
+  if(!list.length)return '<option value="">Hakuna bidhaa</option>';
+  return list.map(function(p){return opt(p.id,escapeHtml(p.name),selId);}).join('');
+}
+function readForm(){
+  selId=$('lbProduct').value;
+  copiesVal=Math.min(100,Math.max(1,parseInt($('lbCopies').value,10)||1));
+  cfg.mode=$('lbMode').value;cfg.lang=$('lbLang').value;
+  cfg.w=Math.min(100,Math.max(20,Number($('lbW').value)||50));
+  cfg.h=Math.min(150,Math.max(15,Number($('lbH').value)||30));
+  cfg.gap=Math.max(0,Number($('lbGap').value)||0);
+  cfg.showPrice=$('lbShowPrice').checked;
+  cfg.text=$('lbText').value;
+  saveCfg();
+}
+function setType(t){
+  cfg.type=t;
+  TYPES.forEach(function(x){$('lbT_'+x[0]).className='btn btn-icon '+(x[0]===t?'btn-primary':'btn-secondary');});
+  $('lbProductBox').style.display=t==='text'?'none':'';
+  $('lbPriceBox').style.display=t==='price'?'':'none';
+  $('lbTextBox').style.display=t==='text'?'':'none';
+  preview();
+}
+function preview(){
+  if(!$('lbCanvas'))return;
+  readForm();
+  var box=$('lbCanvas');box.innerHTML='';
+  var p=selId?getProduct(selId):null;
+  try{
+    var c=draw(cfg.type==='barcode'&&p&&!p.barcode?Object.assign({},p,{barcode:'20000000'}):p);
+    c.style.cssText='max-width:100%;border:1px solid var(--border-color);border-radius:8px;';
+    box.appendChild(c);
+  }catch(e){box.textContent=e.message;}
+}
+function connStatus(){
+  var el=$('lbStatus');if(!el)return;
+  if(cfg.mode==='rawbt')el.textContent='Inatumia app ya RawBT';
+  else if(isReady())el.textContent='🟢 MeX Bluetooth imeunganishwa'+(cfg.mode==='ble'&&device.name?': '+device.name:'');
+  else el.textContent='🔴 Printer haijaunganishwa';
+  var bt=cfg.mode!=='rawbt';
+  $('lbConnect').style.display=bt&&!isReady()?'':'none';
+  $('lbForget').style.display=bt?'':'none';
+}
+async function connectNow(){
+  readForm();
+  try{await connect(true);showToast('✅ Printer imeunganishwa','success');}
+  catch(e){if(e&&e.name!=='NotFoundError')showToast('⚠ '+(e.message||e),'error');}
+  connStatus();
+}
+async function printNow(){
+  if(printing)return;
+  printing=true;
+  var btn=$('lbPrint');btn.disabled=true;
+  try{
+    readForm();
+    var id=selId,copies=copiesVal;
+    if(cfg.type==='text')draw(null);                  // kagua maneno kabla ya kuunganisha
+    else if(!id)throw new Error('Hakuna bidhaa ya kuprint');
+    if(cfg.mode!=='rawbt'){
+      await connect(true);                            // lazima iwe mara tu baada ya click
+      if(!isReady())throw new Error('Printer haijaunganishwa');
+    }
+    var p=cfg.type==='barcode'?ensureBarcode(id):(cfg.type==='price'?getProduct(id):null);
+    var bytes=commands(draw(p),copies);
+    if(cfg.mode==='rawbt')sendRawBT(bytes);else await send(bytes);
+    showToast('🖨 Imetumwa kwa printer','success');
+    preview();
+  }catch(e){
+    if(e&&e.name!=='NotFoundError')showToast('⚠ '+(e.message||e),'error');
+  }finally{printing=false;btn.disabled=false;connStatus();}
+}
+function bind(){
+  if(!$('lbPrint'))return;
+  ['lbProduct','lbCopies','lbLang','lbW','lbH','lbGap','lbShowPrice'].forEach(function(k){$(k).onchange=preview;});
+  $('lbMode').onchange=async function(){await closeLink();wantLink=true;preview();connStatus();autoConnect();};
+  $('lbText').oninput=preview;
+  $('lbSearch').oninput=function(){search=this.value;$('lbProduct').innerHTML=productOptions();preview();};
+  TYPES.forEach(function(x){$('lbT_'+x[0]).onclick=function(){setType(x[0]);};});
+  $('lbConnect').onclick=connectNow;
+  $('lbForget').onclick=forget;
+  $('lbPrint').onclick=printNow;
+  setType(cfg.type);
+  connStatus();
+  autoConnect();
+}
+views.printmex=function(){
+  if(isSuperAdmin||isMexEmployee)return '';
+  var title=$('pageTitle');if(title)title.textContent='PrintMex';
+  setTimeout(bind,0);
+  return '<div style="max-width:620px;margin:0 auto;display:flex;flex-direction:column;gap:16px;">'
+    +'<div class="card"><div class="card-header"><h3><i class="fas fa-print"></i> PrintMex</h3></div><div class="card-body">'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">'+TYPES.map(function(x){return '<button type="button" id="lbT_'+x[0]+'"><i class="fas '+x[1]+'"></i> '+x[2]+'</button>';}).join('')+'</div>'
+    +'<div id="lbProductBox"><div class="form-group"><label>Tafuta bidhaa</label><input type="text" id="lbSearch" placeholder="Jina au barcode" value="'+escapeHtml(search)+'" autocomplete="off"/></div>'
+    +'<div class="form-group"><label>Bidhaa</label><select id="lbProduct">'+productOptions()+'</select></div></div>'
+    +'<div class="form-group" id="lbPriceBox"><label><input type="checkbox" id="lbShowPrice"'+(cfg.showPrice?' checked':'')+' style="width:auto;margin-right:6px;"/>Onyesha bei kwenye sticker</label></div>'
+    +'<div class="form-group" id="lbTextBox"><label>Maneno yako</label><textarea id="lbText" rows="3" maxlength="200" placeholder="Mfano: OFA YA LEO">'+escapeHtml(cfg.text)+'</textarea></div>'
+    +'<div class="form-group"><label>Idadi ya nakala</label><input type="number" id="lbCopies" min="1" max="100" value="'+copiesVal+'"/></div>'
+    +'<div id="lbCanvas" style="text-align:center;font-size:.8rem;margin-bottom:14px;"></div>'
+    +'<button type="button" class="btn btn-primary btn-icon" id="lbPrint" style="width:100%;justify-content:center;"><i class="fas fa-print"></i> Print</button>'
+    +'</div></div>'
+    +'<div class="card"><div class="card-header"><h3><i class="fab fa-bluetooth-b"></i> MeX Bluetooth</h3></div><div class="card-body">'
+    +'<div id="lbStatus" style="margin-bottom:10px;font-size:.85rem;font-weight:700;"></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;"><button type="button" class="btn btn-secondary btn-icon" id="lbConnect"><i class="fas fa-link"></i> Unganisha printer</button>'
+    +'<button type="button" class="btn btn-secondary btn-icon" id="lbForget"><i class="fas fa-rotate"></i> Sahau / badilisha printer</button></div>'
+    +'<div class="form-row"><div class="form-group"><label>Aina ya printer</label><select id="lbLang">'+opt('tspl','Label printer (TSPL)',cfg.lang)+opt('escpos','Receipt printer (ESC/POS)',cfg.lang)+'</select></div>'
+    +'<div class="form-group"><label>Muunganisho</label><select id="lbMode">'+opt('ble','Bluetooth BLE',cfg.mode)+opt('serial','Bluetooth Classic',cfg.mode)+opt('rawbt','RawBT (Android)',cfg.mode)+'</select></div></div>'
+    +'<div class="form-row-3"><div class="form-group"><label>Upana mm</label><input type="number" id="lbW" value="'+cfg.w+'"/></div>'
+    +'<div class="form-group"><label>Urefu mm</label><input type="number" id="lbH" value="'+cfg.h+'"/></div>'
+    +'<div class="form-group"><label>Gap mm</label><input type="number" id="lbGap" value="'+cfg.gap+'"/></div></div>'
+    +'</div></div></div>';
+};
+
+/* ---------- Navigation ya PrintMex ---------- */
+var nav=document.createElement('button');
+nav.className='nav-item';nav.id='navPrintMex';nav.dataset.view='printmex';nav.style.display='none';
+nav.innerHTML='<i class="fas fa-print"></i><span>PrintMex</span>';
+nav.onclick=function(){navigate('printmex');};
+var anchor=$('navInventory');
+anchor.parentNode.insertBefore(nav,anchor.nextSibling);
+function showNav(){nav.style.display=(!isSuperAdmin&&!isMexEmployee&&currentTenantId)?'flex':'none';}
+var _perm=window.applyPermissionDrivenUI;
+window.applyPermissionDrivenUI=function(){_perm.apply(this,arguments);showNav();};
+if(getCurrentUser())showNav();
+setTimeout(autoConnect,2000);                        // unganisha printer iliyokumbukwa app ikifunguliwa
+})();
+// ============ PATCH END ============
 </script>
 </body>
 </html>
